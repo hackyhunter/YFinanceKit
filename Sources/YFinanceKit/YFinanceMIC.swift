@@ -15,6 +15,7 @@ internal let _MIC_TO_YAHOO_SUFFIX: [String: String] = [
     "XVIE": "VI",
     "XASX": "AX",
     "XAUS": "XA",
+    "CHIA": "XA",
     "XBRU": "BR",
     "BVMF": "SA",
     "CNSX": "CN",
