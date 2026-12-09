@@ -779,7 +779,44 @@ public struct YFTicker: Sendable, CustomStringConvertible {
 
     public func earningsTable(freq: YFFinancialFrequency = .yearly) async throws -> YFTable {
         let raw = try await earnings(freq: freq)
+        if freq == .yearly || freq == .quarterly {
+            return Self.earningsChartTable(from: raw, frequency: freq)
+        }
         return Self.statementTable(from: raw)
+    }
+
+    // Yahoo publishes yearly and quarterly earnings in separate chart arrays.
+    // Keep the existing raw earnings() response unchanged for callers.
+    static func earningsChartTable(
+        from module: YFJSONValue,
+        frequency: YFFinancialFrequency
+    ) -> YFTable {
+        let key: String
+        let dateColumn: String
+        switch frequency {
+        case .yearly:
+            key = "yearly"
+            dateColumn = "Year"
+        case .quarterly:
+            key = "quarterly"
+            dateColumn = "Quarter"
+        case .trailing:
+            return YFTable(columns: [], rows: [])
+        }
+        let rows: [[String: YFJSONValue]] = (
+            module["financialsChart"]?[key]?.arrayValue ?? []
+        ).map { item in
+            [
+                dateColumn: item["date"] ?? .null,
+                "Revenue": Self.unwrapRaw(item["revenue"] ?? .null),
+                "Earnings": Self.unwrapRaw(item["earnings"] ?? .null),
+                "Profit Margin": Self.unwrapRaw(item["profitMargin"] ?? .null)
+            ]
+        }
+        return YFTable(
+            columns: [dateColumn, "Revenue", "Earnings", "Profit Margin"],
+            rows: rows
+        )
     }
 
     public func incomeStmtTable(freq: YFFinancialFrequency = .yearly) async throws -> YFTable {
