@@ -19,6 +19,7 @@ public actor YFAsyncWebSocket {
     private var task: URLSessionWebSocketTask?
     private var subscriptions: Set<String> = []
     private var heartbeatTask: Task<Void, Never>?
+    private var manuallyClosed = false
 
     public init(
         url: URL = URL(string: "wss://streamer.finance.yahoo.com/?version=2")!,
@@ -33,6 +34,7 @@ public actor YFAsyncWebSocket {
     }
 
     public func connect() {
+        manuallyClosed = false
         guard task == nil else {
             return
         }
@@ -46,6 +48,7 @@ public actor YFAsyncWebSocket {
     }
 
     public func close() {
+        manuallyClosed = true
         heartbeatTask?.cancel()
         heartbeatTask = nil
         task?.cancel(with: .normalClosure, reason: nil)
@@ -89,17 +92,20 @@ public actor YFAsyncWebSocket {
         startHeartbeatIfNeeded()
 
         return AsyncThrowingStream { continuation in
-            Task {
+            let worker = Task {
                 do {
                     while !Task.isCancelled {
-                        let message = try await receiveOne()
+                        let message = try await receiveRecovering()
                         continuation.yield(message)
                     }
+                    continuation.finish()
+                } catch is CancellationError {
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in worker.cancel() }
         }
     }
 
@@ -109,8 +115,8 @@ public actor YFAsyncWebSocket {
         if verbose {
             print("Listening for messages...")
         }
-        while true {
-            let message = try await receiveOne()
+        while !Task.isCancelled {
+            let message = try await receiveRecovering()
             if let handler {
                 handler(message)
             } else {
@@ -158,6 +164,52 @@ public actor YFAsyncWebSocket {
         } catch {
             if verbose {
                 print("Heartbeat subscription failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // Avoid reconnect storms. A successful message resets the budget on the next
+    // receive, while repeated failed connections eventually surface an error.
+    static func reconnectDelayNanoseconds(failure: Int) -> UInt64 {
+        let exponent = min(3, max(0, failure - 1))
+        return UInt64(1 << exponent) * 1_000_000_000
+    }
+
+    private func receiveRecovering() async throws -> YFStreamingMessage {
+        var failures = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await receiveOne()
+            } catch {
+                if Task.isCancelled || manuallyClosed {
+                    throw CancellationError()
+                }
+                failures += 1
+                if failures > 5 {
+                    throw error
+                }
+
+                // Discard the dead transport and heartbeat before reconnecting.
+                heartbeatTask?.cancel()
+                heartbeatTask = nil
+                task?.cancel(with: .goingAway, reason: nil)
+                task = nil
+
+                try await Task.sleep(nanoseconds: Self.reconnectDelayNanoseconds(failure: failures))
+                try Task.checkCancellation()
+                if manuallyClosed { throw CancellationError() }
+
+                connect()
+                if !subscriptions.isEmpty {
+                    do {
+                        try await sendJSON(.object([
+                            "subscribe": .array(subscriptions.sorted().map { .string($0) })
+                        ]))
+                    } catch {
+                        // The receive loop will reconnect if the new transport fails.
+                    }
+                }
             }
         }
     }
