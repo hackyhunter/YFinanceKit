@@ -689,8 +689,8 @@ public struct YFTicker: Sendable, CustomStringConvertible {
               quotedPrice.isFinite, quotedPrice > 0 else {
             return nil
         }
-        let minorUnits: Set<String> = ["GBP", "ZAC", "ILA"]
-        let divisor = minorUnits.contains(currency?.uppercased() ?? "") ? 100.0 : 1.0
+        let minorUnits: Set<String> = ["GBp", "ZAc", "ILA"]
+        let divisor = minorUnits.contains(currency ?? "") ? 100.0 : 1.0
         let priceInMajorUnits = quotedPrice / divisor
         let value = marketCap / priceInMajorUnits
         return value.isFinite ? value : nil
