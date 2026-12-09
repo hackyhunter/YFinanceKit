@@ -1152,7 +1152,7 @@ public actor YFinanceClient {
         }
 
         if requestInterval == .fifteenMinutes, targetInterval == .thirtyMinutes {
-            bars = resampleToThirtyMinutes(bars)
+            bars = resampleToThirtyMinutes(bars, meta: meta)
         }
 
         let workingInterval: Interval = (requestInterval == .fifteenMinutes && targetInterval == .thirtyMinutes)
@@ -1391,7 +1391,17 @@ public actor YFinanceClient {
         }
     }
 
-    private func resampleToThirtyMinutes(_ bars: [YFHistoryBar]) -> [YFHistoryBar] {
+    // Keep 30-minute bars aligned with exchange session opens such as NSE 09:15,
+    // rather than fixed wall-clock hh:00/hh:30 boundaries.
+    static func thirtyMinuteBucketStart(timestamp: Int, sessionStart: Int?) -> Int {
+        let offset = sessionStart.map { (($0 % 1800) + 1800) % 1800 } ?? 0
+        return ((timestamp - offset) / 1800) * 1800 + offset
+    }
+
+    private func resampleToThirtyMinutes(
+        _ bars: [YFHistoryBar],
+        meta: YFHistoryMeta
+    ) -> [YFHistoryBar] {
         struct Bucket {
             var date: Date
             var open: Double?
@@ -1404,11 +1414,25 @@ public actor YFinanceClient {
             var repaired = false
         }
 
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = resolveExchangeTimeZone(from: meta)
+        var sessionOpens: [String: Int] = [:]
+        for session in meta.tradingPeriods?.regular ?? [] {
+            guard let start = session.start else { continue }
+            let date = Date(timeIntervalSince1970: TimeInterval(start))
+            sessionOpens[dayKey(for: date, calendar: calendar)] = start
+        }
+
         var buckets: [Int: Bucket] = [:]
         for bar in bars {
             let timestamp = Int(bar.date.timeIntervalSince1970)
-            let key = timestamp / 1800
-            let bucketDate = Date(timeIntervalSince1970: TimeInterval(key * 1800))
+            let day = dayKey(for: bar.date, calendar: calendar)
+            let bucketStart = Self.thirtyMinuteBucketStart(
+                timestamp: timestamp,
+                sessionStart: sessionOpens[day]
+            )
+            let key = bucketStart
+            let bucketDate = Date(timeIntervalSince1970: TimeInterval(bucketStart))
 
             if var existing = buckets[key] {
                 existing.repaired = existing.repaired || bar.repaired
