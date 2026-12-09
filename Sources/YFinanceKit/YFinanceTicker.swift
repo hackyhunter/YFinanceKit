@@ -435,6 +435,49 @@ public struct YFTicker: Sendable, CustomStringConvertible {
         return result["calendarEvents"] ?? .object([:])
     }
 
+    /// Announced future dividends/splits from Yahoo's corporateActions module.
+    /// This is intentionally separate from historical dividend/split events.
+    public func corporateActions() async throws -> YFJSONValue {
+        let result = try await summaryResult(modules: ["corporateActions"])
+        return result["corporateActions"]?["corporateActions"] ?? .array([])
+    }
+
+    public func corporateActionsTable() async throws -> YFTable {
+        let events = try await corporateActions()
+        let exchangeZone = (try? await tickerTimeZone()).flatMap { TimeZone(identifier: $0) }
+            ?? TimeZone(secondsFromGMT: 0)!
+        return Self.corporateActionsTable(from: events, timeZone: exchangeZone)
+    }
+
+    static func corporateActionsTable(from events: YFJSONValue, timeZone: TimeZone) -> YFTable {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let rows: [[String: YFJSONValue]] = (events.arrayValue ?? []).compactMap { action in
+            guard let metadata = action["meta"]?.objectValue,
+                  let epochMilliseconds = metadata["dateEpochMs"]?.doubleValue,
+                  epochMilliseconds.isFinite else { return nil }
+            let date = Date(timeIntervalSince1970: epochMilliseconds / 1000)
+            let parts = calendar.dateComponents([.year, .month, .day], from: date)
+            guard let year = parts.year, let month = parts.month, let day = parts.day else {
+                return nil
+            }
+            let dateString = String(format: "%04d-%02d-%02d", year, month, day)
+            let amount = metadata["amount"]?.doubleValue
+                ?? metadata["amount"]?.stringValue.flatMap(Double.init)
+            return [
+                "Date": .string(dateString),
+                "Type": metadata["eventType"] ?? .null,
+                "Amount": amount.map(YFJSONValue.number) ?? .null,
+                "Ratio": metadata["splitRatio"] ?? .null,
+                "Description": action["message"] ?? .null
+            ]
+        }
+        return YFTable(
+            columns: ["Date", "Type", "Amount", "Ratio", "Description"],
+            rows: rows
+        )
+    }
+
     public func secFilings() async throws -> YFJSONValue {
         let result = try await summaryResult(modules: ["secFilings"])
         return result["secFilings"]?["filings"] ?? .array([])
@@ -1141,6 +1184,9 @@ public struct YFTicker: Sendable, CustomStringConvertible {
         try await upgradesDowngrades()
     }
     public func getCalendar() async throws -> YFJSONValue { try await calendar() }
+    public func getCorporateActions(asDict _: Bool = false) async throws -> YFJSONValue {
+        try await corporateActions()
+    }
     public func getSecFilings() async throws -> YFJSONValue { try await secFilings() }
     public func getMajorHolders(asDict _: Bool = false) async throws -> YFJSONValue { try await majorHolders() }
     public func getInstitutionalHolders(asDict _: Bool = false) async throws -> YFJSONValue {
@@ -1507,6 +1553,12 @@ public struct YFTicker: Sendable, CustomStringConvertible {
         try await getUpgradesDowngrades()
     }
     public func get_calendar() async throws -> YFJSONValue { try await getCalendar() }
+    public func get_corporate_actions(as_dict _: Bool = false) async throws -> YFJSONValue {
+        try await getCorporateActions()
+    }
+    public func corporate_actions() async throws -> YFJSONValue {
+        try await corporateActions()
+    }
     public func get_sec_filings() async throws -> YFJSONValue { try await getSecFilings() }
     public func get_major_holders(as_dict _: Bool = false) async throws -> YFJSONValue { try await getMajorHolders() }
     public func get_institutional_holders(as_dict _: Bool = false) async throws -> YFJSONValue {
