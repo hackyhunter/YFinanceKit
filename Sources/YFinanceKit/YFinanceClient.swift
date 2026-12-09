@@ -1416,7 +1416,7 @@ public actor YFinanceClient {
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = resolveExchangeTimeZone(from: meta)
-        var sessionOpens: [String: Int] = [:]
+        var sessionOpens: [Int: Int] = [:]
         for session in meta.tradingPeriods?.regular ?? [] {
             guard let start = session.start else { continue }
             let date = Date(timeIntervalSince1970: TimeInterval(start))
