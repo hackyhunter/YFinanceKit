@@ -935,6 +935,17 @@ public actor YFinanceClient {
                     statusCode: response.statusCode,
                     retryAfterHeader: response.header("Retry-After")
                 )
+                // Yahoo sometimes throttles with an empty HTTP 200 rather than
+                // a 429. Use only the caller's existing retry budget; never
+                // treat a real 429 as retryable.
+                if Self.isEmptySuccessfulYahooResponse(status: response.statusCode, data: response.data) {
+                    if attempt < retries {
+                        attempt += 1
+                        try await Task.sleep(nanoseconds: Self.emptyResponseRetryDelayNanoseconds(attempt: attempt))
+                        continue
+                    }
+                    throw YFinanceError.missingData("Empty Yahoo HTTP 200 response")
+                }
                 return response.data
             } catch {
                 lastError = error
@@ -1007,6 +1018,15 @@ public actor YFinanceClient {
         }
 
         throw (lastError.map { mapTransport($0) } ?? YFinanceError.missingData("Unknown network error"))
+    }
+
+    static func isEmptySuccessfulYahooResponse(status: Int, data: Data) -> Bool {
+        status == 200 && data.isEmpty
+    }
+
+    static func emptyResponseRetryDelayNanoseconds(attempt: Int) -> UInt64 {
+        let exponent = min(3, max(0, attempt - 1))
+        return UInt64(1 << exponent) * 1_000_000_000
     }
 
     private func validateResponse(
