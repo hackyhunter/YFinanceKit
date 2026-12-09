@@ -693,11 +693,30 @@ public struct YFTicker: Sendable, CustomStringConvertible {
 
     public func shares() async throws -> YFJSONValue {
         let quote = try await self.quote()
-        if let shares = quote?.marketCap, let price = quote?.regularMarketPrice, price > 0 {
-            return .number(shares / price)
+        if let marketCap = quote?.marketCap, let price = quote?.regularMarketPrice,
+           let shares = Self.inferredShares(marketCap: marketCap, quotedPrice: price, currency: quote?.currency) {
+            return .number(shares)
         }
         let result = try await summaryResult(modules: ["defaultKeyStatistics"])
         return result["defaultKeyStatistics"]?["sharesOutstanding"] ?? .null
+    }
+
+    // Yahoo's marketCap is denominated in major currency units even when
+    // the quote price is supplied in pence, cents or agorot.
+    static func inferredShares(
+        marketCap: Double,
+        quotedPrice: Double,
+        currency: String?
+    ) -> Double? {
+        guard marketCap.isFinite, marketCap >= 0,
+              quotedPrice.isFinite, quotedPrice > 0 else {
+            return nil
+        }
+        let minorUnits: Set<String> = ["GBp", "ZAc", "ILA"]
+        let divisor = minorUnits.contains(currency ?? "") ? 100.0 : 1.0
+        let priceInMajorUnits = quotedPrice / divisor
+        let value = marketCap / priceInMajorUnits
+        return value.isFinite ? value : nil
     }
 
     public func sharesFull(
