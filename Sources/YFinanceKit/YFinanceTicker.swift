@@ -552,6 +552,57 @@ public struct YFTicker: Sendable, CustomStringConvertible {
         .object([:])
     }
 
+    /// Latest per-firm analyst ratings from Yahoo's v2 ratings endpoint.
+    /// Each page is limited to 100; a bounded traversal avoids request storms.
+    public func topAnalysts(maxPages: Int = 10) async throws -> YFJSONValue {
+        var items: [YFJSONValue] = []
+        var previousFirstFirm: String?
+        for _ in 0..<max(1, min(maxPages, 20)) {
+            let payload = try await client.rawGet(
+                host: .query1,
+                path: "/v2/ratings/",
+                queryItems: [
+                    URLQueryItem(name: "symbol", value: symbol),
+                    URLQueryItem(name: "limit", value: "100"),
+                    URLQueryItem(name: "offset", value: String(items.count)),
+                    URLQueryItem(name: "order_by", value: "fin_score"),
+                    URLQueryItem(name: "desc", value: "true"),
+                    URLQueryItem(name: "exclude_noncurrent", value: "true")
+                ],
+                requiresCrumb: true
+            )
+            let page = payload["items"]?.arrayValue ?? []
+            guard !page.isEmpty else { break }
+            let firstFirm = page.first?["analyst"]?.stringValue
+            if let firstFirm, firstFirm == previousFirstFirm { break }
+            previousFirstFirm = firstFirm
+            items.append(contentsOf: page)
+            if items.count >= (payload["total"]?.intValue ?? items.count) { break }
+        }
+        return .array(items)
+    }
+
+    public func topAnalystsTable(maxPages: Int = 10) async throws -> YFTable {
+        Self.topAnalystsTable(from: try await topAnalysts(maxPages: maxPages))
+    }
+
+    static func topAnalystsTable(from items: YFJSONValue) -> YFTable {
+        let columns = ["Firm", "Overall Score", "Direction Score", "Price Score",
+                       "Rating", "Price Target", "Date"]
+        let rows = (items.arrayValue ?? []).map { item -> [String: YFJSONValue] in
+            [
+                "Firm": item["analyst"] ?? .null,
+                "Overall Score": item["fin_score"]?["raw"] ?? .null,
+                "Direction Score": item["dir"]?["raw"] ?? .null,
+                "Price Score": item["pt"]?["raw"] ?? .null,
+                "Rating": item["rating_current"] ?? .null,
+                "Price Target": item["pt_current"] ?? .null,
+                "Date": item["announcement_date"] ?? .null
+            ]
+        }
+        return YFTable(columns: columns, rows: rows)
+    }
+
     public func analystPriceTargets() async throws -> YFJSONValue {
         let result = try await summaryResult(modules: ["financialData"])
         guard let financialData = result["financialData"]?.objectValue else {
@@ -1216,6 +1267,9 @@ public struct YFTicker: Sendable, CustomStringConvertible {
     public func getUpgradesDowngrades(asDict _: Bool = false) async throws -> YFJSONValue {
         try await upgradesDowngrades()
     }
+    public func getTopAnalysts(asDict _: Bool = false) async throws -> YFJSONValue {
+        try await topAnalysts()
+    }
     public func getCalendar() async throws -> YFJSONValue { try await calendar() }
     public func getCorporateActions(asDict _: Bool = false) async throws -> YFJSONValue {
         try await corporateActions()
@@ -1585,6 +1639,10 @@ public struct YFTicker: Sendable, CustomStringConvertible {
     public func get_upgrades_downgrades(as_dict _: Bool = false) async throws -> YFJSONValue {
         try await getUpgradesDowngrades()
     }
+    public func get_top_analysts(as_dict _: Bool = false) async throws -> YFJSONValue {
+        try await getTopAnalysts()
+    }
+    public func top_analysts() async throws -> YFJSONValue { try await topAnalysts() }
     public func get_calendar() async throws -> YFJSONValue { try await getCalendar() }
     public func get_corporate_actions(as_dict _: Bool = false) async throws -> YFJSONValue {
         try await getCorporateActions()
