@@ -860,6 +860,12 @@ public actor YFinanceClient {
             if YFinanceErrorClassifier.kind(of: error) == .rateLimited {
                 throw error
             }
+            // A structurally empty successful response is not an auth failure.
+            // Do not refresh cookies and replay the request after retry exhaustion.
+            if case YFinanceError.missingData(let reason) = error,
+               reason == "Empty Yahoo HTTP 200 response" {
+                throw error
+            }
 
             guard shouldUseCrumb else {
                 throw error
