@@ -830,10 +830,11 @@ public actor YFinanceClient {
             crumbIsOptional = false
         }
 
+        let effectiveTimeout = normalizedTimeout(timeout)
         let crumb: String?
         if shouldUseCrumb {
             do {
-                crumb = try await crumbStore.currentCrumb()
+                crumb = try await crumbStore.currentCrumb(timeout: effectiveTimeout)
             } catch {
                 guard crumbIsOptional, canDegradeOptionalCrumbBootstrap(error) else {
                     throw error
@@ -843,8 +844,6 @@ public actor YFinanceClient {
         } else {
             crumb = nil
         }
-        let effectiveTimeout = normalizedTimeout(timeout)
-
         do {
             return try await executeRequest(
                 baseURL: baseURL,
@@ -870,7 +869,7 @@ public actor YFinanceClient {
             await crumbStore.invalidate()
             let refreshedCrumb: String?
             do {
-                refreshedCrumb = try await crumbStore.currentCrumb(forceRefresh: true)
+                refreshedCrumb = try await crumbStore.currentCrumb(forceRefresh: true, timeout: effectiveTimeout)
             } catch {
                 guard crumbIsOptional, canDegradeOptionalCrumbBootstrap(error) else {
                     throw error
