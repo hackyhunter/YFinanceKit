@@ -3,7 +3,7 @@ import XCTest
 
 final class YFinanceMinorUnitSharesTests: XCTestCase {
     func testMinorUnitQuotesUseMajorCurrencyMarketCap() {
-        for currency in ["GBp", "ZAc", "ILA", "gbp"] {
+        for currency in ["GBp", "ZAc", "ILA"] {
             let inferred = YFTicker.inferredShares(
                 marketCap: 200_000, quotedPrice: 200, currency: currency
             )
@@ -14,6 +14,10 @@ final class YFinanceMinorUnitSharesTests: XCTestCase {
     func testMajorUnitQuotesAreNotRescaled() {
         XCTAssertEqual(
             YFTicker.inferredShares(marketCap: 200_000, quotedPrice: 200, currency: "USD"),
+            1_000
+        )
+        XCTAssertEqual(
+            YFTicker.inferredShares(marketCap: 200_000, quotedPrice: 200, currency: "GBP"),
             1_000
         )
         XCTAssertEqual(
