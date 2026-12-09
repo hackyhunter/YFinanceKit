@@ -109,6 +109,15 @@ public struct YFFinancialStatementSeries: Sendable {
 }
 
 private enum YFFundamentalKeys {
+    // Yahoo's financials dataIdV2 identifiers; retain legacy values when present.
+    static let incomeV2: [String: String] = [
+        "TotalRevenue": "EQ2CG",
+        "DilutedEPS": "EQ4P8",
+        "BasicEPS": "EQBQ4",
+        "DilutedAverageShares": "EQAFC",
+        "BasicAverageShares": "EQEZO",
+    ]
+
     static let income: [String] = [
         "TaxEffectOfUnusualItems", "TaxRateForCalcs", "NormalizedEBITDA", "NormalizedDilutedEPS",
         "NormalizedBasicEPS", "TotalUnusualItems", "TotalUnusualItemsExcludingGoodwill",
@@ -265,7 +274,15 @@ public extension YFinanceClient {
         }
 
         let keys = YFFundamentalKeys.keys(for: kind)
-        let types = keys.map { prefix + $0 }
+        let suffix: String
+        switch frequency {
+        case .yearly: suffix = "12M"
+        case .quarterly: suffix = "3M"
+        case .trailing: suffix = "TTM"
+        }
+        let v2Names = kind == .income ? YFFundamentalKeys.incomeV2 : [:]
+        let fallbackCodes = v2Names.mapValues { "\($0)_\(suffix)" }
+        let types = keys.map { prefix + $0 } + keys.compactMap { fallbackCodes[$0] }
 
         let raw: YFJSONValue
         let mode: YFFundamentalsFetchMode
@@ -323,6 +340,17 @@ public extension YFinanceClient {
             }
         }
 
+        // Yahoo now returns empty legacy EPS/revenue/share rows for some securities.
+        // Fall back to modern identifiers only for wholly missing legacy metrics.
+        // Never mix dataIdV2 dates into an existing metric's reported history.
+        for metric in keys where values[metric]?.isEmpty != false {
+            guard let code = fallbackCodes[metric] else { continue }
+            let fallback = Self.dataIdV2Points(in: result, code: code)
+            if !fallback.isEmpty {
+                values[metric] = fallback
+            }
+        }
+
         for metric in values.keys {
             var deduped: [String: YFFinancialPoint] = [:]
             for point in values[metric] ?? [] {
@@ -340,6 +368,28 @@ public extension YFinanceClient {
             fetchMode: mode,
             raw: raw
         )
+    }
+
+    // Parse a dataIdV2 result from the same single/chunked fundamentals fetch.
+    // Yahoo may return reportedValue, restatedValue, or neither.
+    static func dataIdV2Points(in result: [YFJSONValue], code: String) -> [YFFinancialPoint] {
+        var points: [YFFinancialPoint] = []
+        for item in result {
+            guard let entries = item[code]?.arrayValue else { continue }
+            for entry in entries {
+                guard let date = entry["asOfDate"]?.stringValue,
+                      let value = (entry["reportedValue"]?["raw"]?.doubleValue
+                                   ?? entry["restatedValue"]?["raw"]?.doubleValue),
+                      value.isFinite else { continue }
+                points.append(YFFinancialPoint(
+                    asOfDate: date,
+                    value: value,
+                    currencyCode: entry["currencyCode"]?.stringValue,
+                    periodType: entry["periodType"]?.stringValue
+                ))
+            }
+        }
+        return points
     }
 
     private func fundamentalsPayload(
