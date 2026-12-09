@@ -299,13 +299,11 @@ public struct YFTicker: Sendable, CustomStringConvertible {
                 throw YFinanceError.invalidRequest("Expiration must be formatted YYYY-MM-DD")
             }
 
-            let baseRaw = try await client.options(symbol: symbol)
-            let expirationsByDate = Self.expirationDateMap(from: baseRaw)
-            guard let expirationEpoch = expirationsByDate[expirationDate] else {
-                let available = expirationsByDate.keys.sorted().joined(separator: ", ")
-                throw YFinanceError.invalidRequest(
-                    "Expiration '\(expirationDate)' cannot be found. Available expirations are: [\(available)]"
-                )
+            let retries = await YFConfigStore.shared.network.retries
+            let expirationEpoch = try await Self.resolveExpirationEpoch(
+                expirationDate, retries: retries
+            ) {
+                try await client.options(symbol: symbol)
             }
 
             let raw = try await client.options(symbol: symbol, expirationEpoch: expirationEpoch)
@@ -314,6 +312,31 @@ public struct YFTicker: Sendable, CustomStringConvertible {
 
         let raw = try await client.options(symbol: symbol)
         return Self.parseOptions(raw: raw)
+    }
+
+    // Yahoo can transiently omit a valid expiration from an otherwise successful response.
+    // Retry only missing dates, never transport or rate-limit failures.
+    static func resolveExpirationEpoch(
+        _ date: String,
+        retries: Int,
+        fetch: () async throws -> YFJSONValue
+    ) async throws -> Int {
+        var remaining = max(0, retries)
+        while true {
+            try Task.checkCancellation()
+            let raw = try await fetch()
+            let expirations = expirationDateMap(from: raw)
+            if let epoch = expirations[date] {
+                return epoch
+            }
+            if remaining == 0 {
+                let available = expirations.keys.sorted().joined(separator: ", ")
+                throw YFinanceError.invalidRequest(
+                    "Expiration '\(date)' cannot be found. Available expirations are: [\(available)]"
+                )
+            }
+            remaining -= 1
+        }
     }
 
     public func optionChain(expirationEpoch: Int) async throws -> YFOptionsChain {
