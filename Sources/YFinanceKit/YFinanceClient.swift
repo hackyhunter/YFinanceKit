@@ -259,7 +259,8 @@ public actor YFinanceClient {
             keepNa: keepNa,
             rounding: rounding,
             includeEvents: !events.isEmpty,
-            timeout: timeout
+            timeout: timeout,
+            requestedRange: range
         )
     }
 
@@ -1143,7 +1144,8 @@ public actor YFinanceClient {
         timeout: TimeInterval?,
         reconstructionDepth: Int = 0,
         requestedStart: Date? = nil,
-        requestedEnd: Date? = nil
+        requestedEnd: Date? = nil,
+        requestedRange: Range? = nil
     ) async throws -> YFHistorySeries {
         if let chartError = response.chart.error {
             throw YFinanceError.serverError(
@@ -1359,7 +1361,10 @@ public actor YFinanceClient {
         }
 
         if requestInterval == .oneDay, targetInterval != .oneDay {
-            bars = resampleFromDaily(bars, targetInterval: targetInterval, calendar: exchangeCalendar)
+            bars = resampleFromDaily(
+                bars, targetInterval: targetInterval,
+                calendar: exchangeCalendar, requestedRange: requestedRange
+            )
         }
 
         if rounding, let priceHint = chart.meta.priceHint, priceHint >= 0 {
@@ -1548,7 +1553,12 @@ public actor YFinanceClient {
             }
     }
 
-    private func resampleFromDaily(_ bars: [YFHistoryBar], targetInterval: Interval, calendar: Calendar) -> [YFHistoryBar] {
+    private func resampleFromDaily(
+        _ bars: [YFHistoryBar],
+        targetInterval: Interval,
+        calendar: Calendar,
+        requestedRange: Range?
+    ) -> [YFHistoryBar] {
         guard !bars.isEmpty else {
             return bars
         }
@@ -1577,7 +1587,8 @@ public actor YFinanceClient {
                 for: bar.date,
                 targetInterval: targetInterval,
                 anchor: anchorStart,
-                calendar: calendar
+                calendar: calendar,
+                ytdWeekly: requestedRange == .yearToDate
             )
 
             if var existing = buckets[key] {
@@ -1639,7 +1650,8 @@ public actor YFinanceClient {
         for date: Date,
         targetInterval: Interval,
         anchor: Date,
-        calendar: Calendar
+        calendar: Calendar,
+        ytdWeekly: Bool
     ) -> Date {
         let dayStart = calendar.startOfDay(for: date)
         switch targetInterval {
@@ -1648,7 +1660,9 @@ public actor YFinanceClient {
             let block = max(0, offsetDays / 5)
             return calendar.date(byAdding: .day, value: block * 5, to: anchor) ?? dayStart
         case .oneWeek:
-            return mondayStart(for: dayStart, calendar: calendar)
+            return ytdWeekly
+                ? Self.ytdWeekStart(for: dayStart, calendar: calendar)
+                : mondayStart(for: dayStart, calendar: calendar)
         case .oneMonth:
             var comps = calendar.dateComponents([.year, .month], from: dayStart)
             comps.day = 1
@@ -1662,6 +1676,21 @@ public actor YFinanceClient {
         default:
             return dayStart
         }
+    }
+
+    // Yahoo's YTD weekly bars anchor to January 1's weekday, not Monday.
+    static func ytdWeekStart(for date: Date, calendar: Calendar) -> Date {
+        let year = calendar.component(.year, from: date)
+        var start = DateComponents()
+        start.year = year
+        start.month = 1
+        start.day = 1
+        let januaryFirst = calendar.date(from: start) ?? date
+        let weekday = calendar.component(.weekday, from: januaryFirst)
+        let day = calendar.startOfDay(for: date)
+        var days = calendar.component(.weekday, from: day) - weekday
+        if days < 0 { days += 7 }
+        return calendar.date(byAdding: .day, value: -days, to: day) ?? day
     }
 
     private func mondayStart(for date: Date, calendar: Calendar) -> Date {
