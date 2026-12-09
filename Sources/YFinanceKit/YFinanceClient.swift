@@ -341,7 +341,9 @@ public actor YFinanceClient {
             keepNa: keepNa,
             rounding: rounding,
             includeEvents: !events.isEmpty,
-            timeout: timeout
+            timeout: timeout,
+            requestedStart: start,
+            requestedEnd: end
         )
     }
 
@@ -1114,7 +1116,9 @@ public actor YFinanceClient {
         rounding: Bool,
         includeEvents: Bool,
         timeout: TimeInterval?,
-        reconstructionDepth: Int = 0
+        reconstructionDepth: Int = 0,
+        requestedStart: Date? = nil,
+        requestedEnd: Date? = nil
     ) async throws -> YFHistorySeries {
         if let chartError = response.chart.error {
             throw YFinanceError.serverError(
@@ -1341,6 +1345,18 @@ public actor YFinanceClient {
             bars = dropEmptyBars(bars)
         }
 
+        // Yahoo may return bars outside the requested explicit date window.
+        // Clip *after* repair, resampling and adjustments. Weekly/monthly
+        // bars can overlap the start despite having an earlier label.
+        if let requestedStart, let requestedEnd {
+            bars = Self.clippedHistoryBars(
+                bars,
+                start: requestedStart,
+                end: requestedEnd,
+                interval: targetInterval
+            )
+        }
+
         return YFHistorySeries(
             symbol: meta.symbol ?? symbol,
             meta: meta,
@@ -1349,6 +1365,21 @@ public actor YFinanceClient {
             events: includeEvents ? historyEvents : [],
             repairEnabled: repair
         )
+    }
+
+    // Inclusive start and exclusive end for intraday/daily; higher timeframe
+    // candles may begin before the caller's start but overlap that window.
+    static func clippedHistoryBars(
+        _ bars: [YFHistoryBar],
+        start: Date,
+        end: Date,
+        interval: Interval
+    ) -> [YFHistoryBar] {
+        let value = interval.rawValue
+        let clipLower = interval == .oneDay || value.hasSuffix("m") || value.hasSuffix("h")
+        return bars.filter { bar in
+            bar.date < end && (!clipLower || bar.date >= start)
+        }
     }
 
     private func normalizedSymbol(_ symbol: String) -> String {
