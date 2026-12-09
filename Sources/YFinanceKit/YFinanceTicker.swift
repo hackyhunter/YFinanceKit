@@ -371,7 +371,40 @@ public struct YFTicker: Sendable, CustomStringConvertible {
             object["timezone"] = .string(timezone)
         }
 
+        // Query quoteSummary only when Yahoo's fast quote omitted a field.
+        // A failed fallback must not discard otherwise valid fast quote data.
+        if object["marketCap"]?.doubleValue == nil
+            || object["previousClose"]?.doubleValue == nil {
+            if let summary = try? await summaryResult(modules: ["price", "summaryDetail", "defaultKeyStatistics"]) {
+                object = Self.completeFastInfo(object, from: summary)
+            }
+        }
+
         return .object(object)
+    }
+
+    static func completeFastInfo(
+        _ original: [String: YFJSONValue],
+        from summary: YFJSONValue
+    ) -> [String: YFJSONValue] {
+        var result = original
+        if Self.firstFiniteNumber([result["marketCap"]]) == nil,
+           let value = Self.firstFiniteNumber([
+                summary["price"]?["marketCap"],
+                summary["summaryDetail"]?["marketCap"],
+                summary["defaultKeyStatistics"]?["marketCap"]
+           ]) {
+            result["marketCap"] = .number(value)
+        }
+        if Self.firstFiniteNumber([result["previousClose"]]) == nil,
+           let value = Self.firstFiniteNumber([
+                summary["price"]?["regularMarketPreviousClose"],
+                summary["summaryDetail"]?["previousClose"],
+                summary["price"]?["previousClose"]
+           ]) {
+            result["previousClose"] = .number(value)
+        }
+        return result
     }
 
     public func quoteSummary(modules: [YFQuoteSummaryModule]) async throws -> YFJSONValue {
