@@ -449,7 +449,6 @@ public struct YFTicker: Sendable, CustomStringConvertible {
 
     // Yahoo retired the esgScores endpoint. Keep existing callers source-compatible,
     // but avoid an unnecessary request that now returns unsupported data.
-    @available(*, deprecated, message: "Yahoo no longer provides sustainability/ESG scores.")
     public func sustainability() async throws -> YFJSONValue {
         .object([:])
     }
