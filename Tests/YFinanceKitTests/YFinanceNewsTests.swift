@@ -25,7 +25,7 @@ final class YFinanceNewsTests: XCTestCase {
             guard request.value(forHTTPHeaderField: "x-yahoo-cg-client-name") == "finance" else {
                 throw NewsTestError.missingHeader
             }
-            guard let body = request.httpBody,
+            guard let body = try Self.requestBody(request),
                   let json = try JSONSerialization.jsonObject(with: body) as? [String: Any],
                   json["operationName"] as? String == "FinanceTickerListNews",
                   let variables = json["variables"] as? [String: Any],
@@ -136,7 +136,7 @@ final class YFinanceNewsTests: XCTestCase {
                     """
                 )
             case 2:
-                guard let body = request.httpBody,
+                guard let body = try Self.requestBody(request),
                       let json = try JSONSerialization.jsonObject(with: body) as? [String: Any],
                       let variables = json["variables"] as? [String: Any],
                       variables["after"] as? String == "c1"
@@ -189,6 +189,26 @@ final class YFinanceNewsTests: XCTestCase {
         )
         XCTAssertEqual(raw["data"]?["tickerStream"]?["stream"]?.arrayValue?.count, 0)
         XCTAssertEqual(NewsURLProtocol.requestCount, 1)
+    }
+
+    // URLSession may deliver a POST body to URLProtocol as a stream on macOS.
+    // Read the actual transmitted bytes in either representation so the
+    // fixtures still assert the GraphQL operation, variables, and cursor.
+    private static func requestBody(_ request: URLRequest) throws -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+
+        stream.open()
+        defer { stream.close() }
+
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count >= 0 else { throw stream.streamError ?? NewsTestError.invalidBody }
+            guard count > 0 else { return body }
+            body.append(contentsOf: buffer.prefix(count))
+        }
     }
 
     private func makeSession() -> URLSession {
