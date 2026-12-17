@@ -39,6 +39,29 @@ public extension YFTickers {
     func infoResult(
         maxConcurrentRequests: Int = 4
     ) async -> YFMultiInfoResult {
+        await fetchAttributes(endpoint: "multi-info", maxConcurrentRequests: maxConcurrentRequests) {
+            try await $0.info()
+        }
+    }
+
+    /// Fetches Yahoo calendar events by symbol. Successful empty calendars are
+    /// retained; malformed or unavailable responses are reported per symbol.
+    func calendarResult(maxConcurrentRequests: Int = 4) async -> YFMultiInfoResult {
+        await fetchAttributes(endpoint: "multi-calendar", maxConcurrentRequests: maxConcurrentRequests) {
+            try await $0.calendar()
+        }
+    }
+
+    /// Best-effort Swift counterpart of upstream Tickers.calendar.
+    func getCalendar(threads: Bool = true) async -> [String: YFJSONValue] {
+        await calendarResult(maxConcurrentRequests: threads ? 4 : 1).values
+    }
+
+    private func fetchAttributes(
+        endpoint: String,
+        maxConcurrentRequests: Int,
+        fetch: @escaping @Sendable (YFTicker) async throws -> YFJSONValue
+    ) async -> YFMultiInfoResult {
         let policy = YFRequestPolicy(maxConcurrentRequests: maxConcurrentRequests)
         let coordinator = YFRequestCoordinator(policy: policy)
         let requestedSymbols = symbols
@@ -49,10 +72,10 @@ public extension YFTickers {
                 group.addTask {
                     do {
                         let value = try await coordinator.execute(
-                            endpoint: "multi-info",
+                            endpoint: endpoint,
                             resource: symbol
                         ) {
-                            try await ticker.info()
+                            try await fetch(ticker)
                         }
                         return YFMultiInfoItem(symbol: symbol, value: value, failure: nil)
                     } catch {
