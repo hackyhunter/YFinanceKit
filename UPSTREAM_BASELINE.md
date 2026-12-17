@@ -33,6 +33,8 @@ YFinanceKit is a native Swift implementation that tracks Python `ranaroussi/yfin
 
 ## Selected post-1.7 upstream fixes
 
+- yfinance 1.8.0 PR #3015: bounded multi-ticker calendar via `YFTickers.calendarResult` and `getCalendar`. Swift returns per-symbol Yahoo JSON rather than a pandas table and reports failures separately in the detailed result, retaining valid empty calendars. This is a targeted port, not a blanket compatibility bump.
+
 - PR #3027 GraphQL ticker news: Yahoo retired `/xhr/ncp`; Swift now uses Yahoo Finance's Nexus GraphQL list endpoint with the required `x-yahoo-cg-client-name: finance` header, locale-aware list slugs, bounded cursor pagination, AssetError filtering, and normalization back into the existing `data.tickerStream.stream` envelope so callers remain source-compatible.
 - PR #3029 lookup cache recovery: malformed or transient lookup responses returned under best-effort error suppression are no longer cached as valid empty results. A later request can recover, while genuinely valid empty Yahoo responses remain cacheable.
 

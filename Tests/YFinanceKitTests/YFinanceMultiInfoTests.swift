@@ -60,6 +60,42 @@ final class YFinanceMultiInfoTests: XCTestCase {
         XCTAssertEqual(result.succeededSymbols, ["AAPL"])
     }
 
+    func testCalendarPreservesSuccessfulEmptyAndIsolatesMalformedResponse() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MultiInfoURLProtocol.self]
+        let client = YFinanceClient(session: URLSession(configuration: configuration))
+        let tickers = YFTickers(["AAPL", "EMPTY", "BAD"], client: client)
+
+        MultiInfoURLProtocol.handler = { request in
+            guard let url = request.url else { throw MultiInfoTestError.missingURL }
+            if url.host == "fc.yahoo.com" {
+                return Self.response(url: url, body: "ok", contentType: "text/plain")
+            }
+            if url.path == "/v1/test/getcrumb" {
+                return Self.response(url: url, body: "multi-calendar-crumb", contentType: "text/plain")
+            }
+            let modules = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "modules" })?.value
+            guard url.path.hasPrefix("/v10/finance/quoteSummary/"), modules == "calendarEvents" else {
+                throw MultiInfoTestError.unexpectedURL(url.absoluteString)
+            }
+            switch url.lastPathComponent {
+            case "AAPL":
+                return Self.response(url: url, body: #"{"quoteSummary":{"result":[{"calendarEvents":{"earnings":{"earningsDate":[{"raw":1793577600}]}}}],"error":null}}"#)
+            case "EMPTY":
+                return Self.response(url: url, body: #"{"quoteSummary":{"result":[{"calendarEvents":{}}],"error":null}}"#)
+            default:
+                return Self.response(url: url, body: "{")
+            }
+        }
+
+        let result = await tickers.calendarResult(maxConcurrentRequests: 1)
+        XCTAssertNotNil(result.values["AAPL"]?["earnings"]?["earningsDate"])
+        XCTAssertEqual(result.values["EMPTY"], .object([:]))
+        XCTAssertEqual(result.failedSymbols, ["BAD"])
+        XCTAssertEqual(result.succeededSymbols, ["AAPL", "EMPTY"])
+    }
+
     private static func response(
         url: URL,
         status: Int = 200,
