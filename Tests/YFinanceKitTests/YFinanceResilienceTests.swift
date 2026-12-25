@@ -39,6 +39,17 @@ final class YFinanceResilienceTests: XCTestCase {
         XCTAssertEqual(snapshot.rateLimits, 0)
     }
 
+    func testCoordinatorOwnsTransientRetryBudget() async throws {
+        let coordinator = YFRequestCoordinator(policy: YFRequestPolicy(maxAttempts: 1))
+        XCTAssertFalse(YFRequestRetryContext.coordinatorOwnsRetries)
+        let coordinated = try await coordinator.execute(endpoint: "test", resource: "AAPL") {
+            YFRequestRetryContext.coordinatorOwnsRetries
+        }
+        XCTAssertTrue(coordinated)
+        XCTAssertFalse(YFRequestRetryContext.coordinatorOwnsRetries)
+        XCTAssertTrue(YFinanceErrorClassifier.isTransient(YFinanceError.missingData("Empty Yahoo HTTP 200 response")))
+    }
+
     func testCoordinatorDoesNotRetryRateLimitAndOpensCooldown() async throws {
         let start = Date(timeIntervalSince1970: 1_700_000_000)
         let clock = TestClock(start)
@@ -127,6 +138,10 @@ final class YFinanceResilienceTests: XCTestCase {
         switch await cache.lookup("AAPL", freshFor: 10, staleFor: 30, now: start.addingTimeInterval(31)) {
         case .miss: break
         default: XCTFail("Expected expired cache miss")
+        }
+        switch await cache.lookup("AAPL", freshFor: 10, staleFor: 60, now: start.addingTimeInterval(31)) {
+        case .stale(let value, _): XCTAssertEqual(value, 42)
+        default: XCTFail("A short freshness budget must not erase a more tolerant caller's cache")
         }
     }
 

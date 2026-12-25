@@ -153,6 +153,12 @@ public struct YFRequestDiagnosticsSnapshot: Sendable {
     }
 }
 
+// The outer coordinator owns transient retry attempts for operations it runs.
+// Direct compatibility API calls continue to use their configured raw budget.
+enum YFRequestRetryContext {
+    @TaskLocal static var coordinatorOwnsRetries = false
+}
+
 /// Coordinates Yahoo request volume above `YFinanceClient` without changing its
 /// existing public API. It deliberately does not retry 429 responses. Instead,
 /// a rate limit opens a shared cooldown gate that future requests honor.
@@ -249,7 +255,10 @@ public actor YFRequestCoordinator {
                 // global permit. Recheck before the provider operation starts.
                 try await waitForCooldown()
                 try Task.checkCancellation()
-                let value = try await operation()
+                let value = try await YFRequestRetryContext.$coordinatorOwnsRetries.withValue(true) {
+                    try await operation()
+                }
+                try Task.checkCancellation()
                 releasePermit()
                 successes += 1
                 rateLimitStreak = 0
@@ -554,7 +563,8 @@ public actor YFStaleCache<Key: Hashable & Sendable, Value: Sendable> {
             return .stale(value: entry.value, storedAt: entry.storedAt)
         }
 
-        entries.removeValue(forKey: key)
+        // Different callers may use different freshness budgets. A stricter
+        // reader does not invalidate the entry for a more tolerant reader.
         return .miss
     }
 
@@ -588,11 +598,11 @@ public actor YFResilientClient {
     private let quoteCache = YFStaleCache<String, YFQuote?>(capacity: 512)
     private let historyCache = YFStaleCache<String, YFHistorySeries>(capacity: 128)
 
-    private var quoteFlights: [String: Task<YFQuote?, Error>] = [:]
-    private var historyFlights: [String: Task<YFHistorySeries, Error>] = [:]
-    private var metadataFlights: [String: Task<YFHistoryMetadataResult, Error>] = [:]
-    private var financialFlights: [String: Task<YFFinancialStatementSeries, Error>] = [:]
-    private var infoFlights: [String: Task<YFJSONValue, Error>] = [:]
+    private let quoteFlights = YFSingleFlight<YFQuote?>()
+    private let historyFlights = YFSingleFlight<YFHistorySeries>()
+    private let metadataFlights = YFSingleFlight<YFHistoryMetadataResult>()
+    private let financialFlights = YFSingleFlight<YFFinancialStatementSeries>()
+    private let infoFlights = YFSingleFlight<YFJSONValue>()
 
     public init(
         client: YFinanceClient = YFinanceClient(),
@@ -611,21 +621,15 @@ public actor YFResilientClient {
 
     public func quote(symbol: String) async throws -> YFQuote? {
         let symbol = Self.cleanSymbol(symbol)
-        if let existing = quoteFlights[symbol] {
-            await coordinator.noteCoalescedRequest()
-            return try await existing.value
-        }
-
         let client = self.client
         let coordinator = self.coordinator
-        let task = Task<YFQuote?, Error> {
+        return try await quoteFlights.run(key: symbol, onCoalesced: {
+            await coordinator.noteCoalescedRequest()
+        }) {
             try await coordinator.execute(endpoint: "quote", resource: symbol) {
                 try await client.quote(symbol: symbol)
             }
         }
-        quoteFlights[symbol] = task
-        defer { quoteFlights[symbol] = nil }
-        return try await task.value
     }
 
     public func quoteCached(
@@ -678,16 +682,13 @@ public actor YFResilientClient {
             repair: repair,
             keepNa: keepNa,
             rounding: rounding
-        )
-
-        if let existing = historyFlights[key] {
-            await coordinator.noteCoalescedRequest()
-            return try await existing.value
-        }
+        ) + Self.timeoutFlightKey(timeout)
 
         let client = self.client
         let coordinator = self.coordinator
-        let task = Task<YFHistorySeries, Error> {
+        return try await historyFlights.run(key: key, onCoalesced: {
+            await coordinator.noteCoalescedRequest()
+        }) {
             try await coordinator.execute(endpoint: "history", resource: "\(symbol):\(range.rawValue):\(interval.rawValue)") {
                 try await client.history(
                     symbol: symbol,
@@ -704,9 +705,6 @@ public actor YFResilientClient {
                 )
             }
         }
-        historyFlights[key] = task
-        defer { historyFlights[key] = nil }
-        return try await task.value
     }
 
     public func history(
@@ -735,16 +733,13 @@ public actor YFResilientClient {
             repair: repair,
             keepNa: keepNa,
             rounding: rounding
-        )
-
-        if let existing = historyFlights[key] {
-            await coordinator.noteCoalescedRequest()
-            return try await existing.value
-        }
+        ) + Self.timeoutFlightKey(timeout)
 
         let client = self.client
         let coordinator = self.coordinator
-        let task = Task<YFHistorySeries, Error> {
+        return try await historyFlights.run(key: key, onCoalesced: {
+            await coordinator.noteCoalescedRequest()
+        }) {
             let series = try await coordinator.execute(endpoint: "history", resource: "\(symbol):custom:\(interval.rawValue)") {
                 try await client.history(
                     symbol: symbol,
@@ -763,9 +758,6 @@ public actor YFResilientClient {
             }
             return series.trimmingEvents(to: start..<end)
         }
-        historyFlights[key] = task
-        defer { historyFlights[key] = nil }
-        return try await task.value
     }
 
     public func historyCached(
@@ -859,16 +851,14 @@ public actor YFResilientClient {
         timeout: TimeInterval? = 10
     ) async throws -> YFHistoryMetadataResult {
         let symbol = Self.cleanSymbol(symbol)
-        let flightKey = "\(symbol)|\(includeTradingPeriods ? "trading-periods" : "core")"
-        if let existing = metadataFlights[flightKey] {
-            await coordinator.noteCoalescedRequest()
-            return try await existing.value
-        }
-
+        let resource = "\(symbol)|\(includeTradingPeriods ? "trading-periods" : "core")"
+        let flightKey = resource + Self.timeoutFlightKey(timeout)
         let client = self.client
         let coordinator = self.coordinator
-        let task = Task<YFHistoryMetadataResult, Error> {
-            try await coordinator.execute(endpoint: "history-metadata", resource: flightKey) {
+        return try await metadataFlights.run(key: flightKey, onCoalesced: {
+            await coordinator.noteCoalescedRequest()
+        }) {
+            try await coordinator.execute(endpoint: "history-metadata", resource: resource) {
                 try await client.robustHistoryMetadata(
                     symbol: symbol,
                     includeTradingPeriods: includeTradingPeriods,
@@ -876,9 +866,6 @@ public actor YFResilientClient {
                 )
             }
         }
-        metadataFlights[flightKey] = task
-        defer { metadataFlights[flightKey] = nil }
-        return try await task.value
     }
 
     public func financialStatement(
@@ -888,15 +875,12 @@ public actor YFResilientClient {
         timeout: TimeInterval? = 15
     ) async throws -> YFFinancialStatementSeries {
         let symbol = Self.cleanSymbol(symbol)
-        let key = "\(symbol)|\(kind.rawValue)|\(String(describing: frequency))"
-        if let existing = financialFlights[key] {
-            await coordinator.noteCoalescedRequest()
-            return try await existing.value
-        }
-
+        let key = "\(symbol)|\(kind.rawValue)|\(String(describing: frequency))" + Self.timeoutFlightKey(timeout)
         let client = self.client
         let coordinator = self.coordinator
-        let task = Task<YFFinancialStatementSeries, Error> {
+        return try await financialFlights.run(key: key, onCoalesced: {
+            await coordinator.noteCoalescedRequest()
+        }) {
             try await coordinator.execute(endpoint: "financials", resource: "\(symbol):\(kind.rawValue)") {
                 try await client.financialStatement(
                     symbol: symbol,
@@ -906,28 +890,19 @@ public actor YFResilientClient {
                 )
             }
         }
-        financialFlights[key] = task
-        defer { financialFlights[key] = nil }
-        return try await task.value
     }
 
     public func info(symbol: String) async throws -> YFJSONValue {
         let symbol = Self.cleanSymbol(symbol)
-        if let existing = infoFlights[symbol] {
-            await coordinator.noteCoalescedRequest()
-            return try await existing.value
-        }
-
         let client = self.client
         let coordinator = self.coordinator
-        let task = Task<YFJSONValue, Error> {
+        return try await infoFlights.run(key: symbol, onCoalesced: {
+            await coordinator.noteCoalescedRequest()
+        }) {
             try await coordinator.execute(endpoint: "info", resource: symbol) {
                 try await client.ticker(symbol).info()
             }
         }
-        infoFlights[symbol] = task
-        defer { infoFlights[symbol] = nil }
-        return try await task.value
     }
 
     public func diagnostics() async -> YFRequestDiagnosticsSnapshot {
@@ -945,7 +920,10 @@ public actor YFResilientClient {
 
     private func refreshQuoteCache(symbol: String) async throws -> YFQuote? {
         let value = try await quote(symbol: symbol)
-        await quoteCache.store(value, for: symbol, at: await clock.now())
+        // An empty quote response must not replace a last-known-good value.
+        if let value {
+            await quoteCache.store(value, for: symbol, at: await clock.now())
+        }
         return value
     }
 
@@ -978,6 +956,12 @@ public actor YFResilientClient {
         )
         await historyCache.store(value, for: cacheKey, at: await clock.now())
         return value
+    }
+
+    // Request deadlines are part of flight identity, not cached data identity.
+    static func timeoutFlightKey(_ timeout: TimeInterval?) -> String {
+        guard let timeout, timeout.isFinite, timeout > 0 else { return "|timeout:default" }
+        return "|timeout:\(timeout)"
     }
 
     private static func cleanSymbol(_ symbol: String) -> String {

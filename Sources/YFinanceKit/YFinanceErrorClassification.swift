@@ -150,6 +150,9 @@ public enum YFinanceErrorClassifier {
     public static func isTransient(_ error: Error) -> Bool {
         guard !isCancellation(error) else { return false }
         if let error = error as? YFinanceError {
+            if case .missingData(let reason) = error, reason == "Empty Yahoo HTTP 200 response" {
+                return true
+            }
             return error.isTransient
         }
         let nsError = error as NSError

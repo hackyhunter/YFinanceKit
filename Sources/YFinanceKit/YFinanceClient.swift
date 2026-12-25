@@ -121,7 +121,7 @@ public actor YFinanceClient {
     private let crumbStore: YFCrumbStore
 
     private func normalizedTimeout(_ timeout: TimeInterval?) -> TimeInterval? {
-        guard let timeout, timeout > 0 else {
+        guard let timeout, timeout.isFinite, timeout > 0 else {
             return nil
         }
         return timeout
@@ -931,7 +931,8 @@ public actor YFinanceClient {
             request.setValue(value, forHTTPHeaderField: header)
         }
 
-        let retries = await YFConfigStore.shared.network.retries
+        let configuredRetries = await YFConfigStore.shared.network.retries
+        let retries = YFRequestRetryContext.coordinatorOwnsRetries ? 0 : configuredRetries
         var attempt = 0
         var lastError: Error?
 
@@ -1005,7 +1006,8 @@ public actor YFinanceClient {
             request.setValue(value, forHTTPHeaderField: header)
         }
 
-        let retries = await YFConfigStore.shared.network.retries
+        let configuredRetries = await YFConfigStore.shared.network.retries
+        let retries = YFRequestRetryContext.coordinatorOwnsRetries ? 0 : configuredRetries
         var attempt = 0
         var lastError: Error?
 
