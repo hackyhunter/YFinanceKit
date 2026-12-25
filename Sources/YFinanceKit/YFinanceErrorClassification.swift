@@ -48,11 +48,15 @@ public extension YFinanceError {
             if haystack.contains("too many requests") || haystack.contains("rate limit") || code == "429" {
                 return .rateLimited
             }
-            if haystack.contains("unauthorized") || code == "401" {
+            if haystack.contains("unauthorized") || haystack.contains("invalid crumb") || haystack.contains("invalid cookie") || code == "401" {
                 return .unauthorized
             }
             if haystack.contains("forbidden") || code == "403" {
                 return .forbidden
+            }
+            if let status = Int(code) {
+                if status == 404 { return .notFound }
+                if (500...599).contains(status) { return .serverUnavailable }
             }
             return .yahooAPI
         case .decoding:
@@ -121,6 +125,17 @@ public extension YFinanceError {
 }
 
 public enum YFinanceErrorClassifier {
+    // URLSession cancellation is commonly surfaced as URLError.cancelled.
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let yfError = error as? YFinanceError,
+           case .transport(let underlying) = yfError {
+            return isCancellation(underlying)
+        }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+    }
+
     public static func kind(of error: Error) -> YFinanceFailureKind {
         if let error = error as? YFinanceError {
             return error.failureKind
@@ -133,6 +148,7 @@ public enum YFinanceErrorClassifier {
     }
 
     public static func isTransient(_ error: Error) -> Bool {
+        guard !isCancellation(error) else { return false }
         if let error = error as? YFinanceError {
             return error.isTransient
         }

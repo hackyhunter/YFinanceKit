@@ -816,6 +816,7 @@ public actor YFinanceClient {
         requiresCrumb: Bool,
         timeout: TimeInterval? = nil
     ) async throws -> Data {
+        try Task.checkCancellation()
         let baseURL = baseURL(for: host)
         let shouldUseCrumb: Bool
         let crumbIsOptional: Bool
@@ -837,6 +838,8 @@ public actor YFinanceClient {
             do {
                 crumb = try await crumbStore.currentCrumb(timeout: effectiveTimeout)
             } catch {
+                try Task.checkCancellation()
+                if YFinanceErrorClassifier.isCancellation(error) { throw CancellationError() }
                 guard crumbIsOptional, canDegradeOptionalCrumbBootstrap(error) else {
                     throw error
                 }
@@ -862,22 +865,22 @@ public actor YFinanceClient {
             if YFinanceErrorClassifier.kind(of: error) == .rateLimited {
                 throw error
             }
-            // A structurally empty successful response is not an auth failure.
-            // Do not refresh cookies and replay the request after retry exhaustion.
-            if case YFinanceError.missingData(let reason) = error,
-               reason == "Empty Yahoo HTTP 200 response" {
+            try Task.checkCancellation()
+            if YFinanceErrorClassifier.isCancellation(error) { throw CancellationError() }
+
+            // Refresh/replay only when Yahoo explicitly rejected authorization.
+            // Missing data, decoding, 404, timeouts and outages are not session failures.
+            let kind = YFinanceErrorClassifier.kind(of: error)
+            guard shouldUseCrumb, kind == .unauthorized || kind == .forbidden else {
                 throw error
             }
 
-            guard shouldUseCrumb else {
-                throw error
-            }
-
-            await crumbStore.invalidate()
             let refreshedCrumb: String?
             do {
-                refreshedCrumb = try await crumbStore.currentCrumb(forceRefresh: true, timeout: effectiveTimeout)
+                refreshedCrumb = try await crumbStore.refreshCrumb(after: crumb, timeout: effectiveTimeout)
             } catch {
+                try Task.checkCancellation()
+                if YFinanceErrorClassifier.isCancellation(error) { throw CancellationError() }
                 guard crumbIsOptional, canDegradeOptionalCrumbBootstrap(error) else {
                     throw error
                 }
@@ -933,8 +936,10 @@ public actor YFinanceClient {
         var lastError: Error?
 
         while attempt <= retries {
+            try Task.checkCancellation()
             do {
                 let response = try await transport.send(request)
+                try Task.checkCancellation()
                 if debugEnabled {
                     print("[YFinanceKit] \(method) \(redactedURLString(url)) -> \(response.statusCode) (\(response.data.count) bytes)")
                 }
@@ -956,6 +961,8 @@ public actor YFinanceClient {
                 }
                 return response.data
             } catch {
+                try Task.checkCancellation()
+                if YFinanceErrorClassifier.isCancellation(error) { throw CancellationError() }
                 lastError = error
                 let mappedError = mapTransport(error)
                 if attempt < retries, shouldRetry(error: mappedError) {
@@ -1003,8 +1010,10 @@ public actor YFinanceClient {
         var lastError: Error?
 
         while attempt <= retries {
+            try Task.checkCancellation()
             do {
                 let response = try await transport.send(request)
+                try Task.checkCancellation()
                 if debugEnabled {
                     print("[YFinanceKit] \(method) \(redactedURLString(url)) -> \(response.statusCode) (\(response.data.count) bytes)")
                 }
@@ -1015,6 +1024,8 @@ public actor YFinanceClient {
                 )
                 return response.data
             } catch {
+                try Task.checkCancellation()
+                if YFinanceErrorClassifier.isCancellation(error) { throw CancellationError() }
                 lastError = error
                 let mappedError = mapTransport(error)
                 if attempt < retries, shouldRetry(error: mappedError) {
@@ -1051,7 +1062,8 @@ public actor YFinanceClient {
         if let envelope = try? decoder.decode(YFFinanceErrorEnvelope.self, from: data),
            let yahooError = envelope.finance?.error {
             throw YFinanceError.serverError(
-                code: yahooError.code ?? "unknown",
+                code: (statusCode == 401 || statusCode == 403 || statusCode == 404 || (500...599).contains(statusCode))
+                    ? String(statusCode) : yahooError.code ?? "unknown",
                 description: yahooError.description ?? "Unknown Yahoo error"
             )
         }
@@ -1090,6 +1102,8 @@ public actor YFinanceClient {
     }
 
     private func canDegradeOptionalCrumbBootstrap(_ error: Error) -> Bool {
+        guard YFinanceErrorClassifier.kind(of: error) != .rateLimited,
+              !YFinanceErrorClassifier.isCancellation(error) else { return false }
         if YFinanceErrorClassifier.isTransient(error) {
             return true
         }
@@ -5003,13 +5017,6 @@ public actor YFinanceClient {
             return false
         }
 
-        switch yfError {
-        case .transport:
-            return true
-        case .httpStatus(let status):
-            return status >= 500
-        default:
-            return false
-        }
+        return yfError.failureKind == .transport || yfError.failureKind == .serverUnavailable
     }
 }

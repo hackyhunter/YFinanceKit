@@ -32,7 +32,9 @@ actor YFCrumbStore {
     }
 
     func currentCrumb(forceRefresh: Bool = false, timeout: TimeInterval? = nil) async throws -> String {
+        try Task.checkCancellation()
         await clearLegacyPersistedCrumbIfNeeded()
+        try Task.checkCancellation()
 
         if forceRefresh {
             crumb = nil
@@ -46,7 +48,9 @@ actor YFCrumbStore {
         }
 
         if let crumbFlight {
-            return try await crumbFlight.task.value
+            let value = try await crumbFlight.task.value
+            try Task.checkCancellation()
+            return value
         }
 
         let flightID = UUID()
@@ -59,6 +63,7 @@ actor YFCrumbStore {
         do {
             let value = try await task.value
             clearCrumbFlight(id: flightID)
+            try Task.checkCancellation()
             return value
         } catch {
             clearCrumbFlight(id: flightID)
@@ -75,6 +80,7 @@ actor YFCrumbStore {
         var lastError: Error?
 
         for strategy in strategies {
+            try Task.checkCancellation()
             do {
                 if let freshCrumb = try await fetchCrumb(using: strategy, timeout: timeout) {
                     try Task.checkCancellation()
@@ -83,11 +89,11 @@ actor YFCrumbStore {
                     fetchedAt = Date()
                     return freshCrumb
                 }
-            } catch YFinanceError.httpStatus(let status) where status == 429 {
-                // Rate limiting is not a cookie-strategy problem. Surface it instead
-                // of hammering Yahoo with another authentication bootstrap flow.
-                throw YFinanceError.httpStatus(status)
             } catch {
+                try Task.checkCancellation()
+                // Do not switch strategies after provider backpressure or cancellation.
+                if YFinanceErrorClassifier.kind(of: error) == .rateLimited { throw error }
+                if YFinanceErrorClassifier.isCancellation(error) { throw CancellationError() }
                 lastError = error
             }
         }
@@ -101,6 +107,27 @@ actor YFCrumbStore {
     private func clearCrumbFlight(id: UUID) {
         guard crumbFlight?.id == id else { return }
         crumbFlight = nil
+    }
+
+    /// A delayed 401 for an old crumb must not invalidate a newer crumb or
+    /// cancel another request's in-flight refresh.
+    func refreshCrumb(after rejectedCrumb: String?, timeout: TimeInterval?) async throws -> String {
+        try Task.checkCancellation()
+        if let crumbFlight, crumb == nil || crumb != rejectedCrumb {
+            let value = try await crumbFlight.task.value
+            try Task.checkCancellation()
+            return value
+        }
+
+        if let crumb, crumb == rejectedCrumb {
+            // The flight may already have published its result while its first
+            // subscriber has not yet cleared the flight reference.
+            self.crumb = nil
+            fetchedAt = nil
+            crumbFlight = nil
+            cookieStrategy = cookieStrategy.alternate
+        }
+        return try await currentCrumb(timeout: timeout)
     }
 
     func invalidate() async {
@@ -142,7 +169,7 @@ actor YFCrumbStore {
             let (_, response) = try await session.data(for: request)
             if let httpResponse = response as? HTTPURLResponse,
                httpResponse.statusCode == 429 {
-                throw YFinanceError.httpStatus(429)
+                throw Self.rateLimitError(httpResponse)
             }
             // Yahoo's fc.yahoo.com bootstrap can return a non-2xx status while still
             // installing its A3 cookie. The cookie, not the page body, is the goal.
@@ -173,7 +200,7 @@ actor YFCrumbStore {
             throw YFinanceError.missingData("Expected HTTPURLResponse while fetching Yahoo consent")
         }
         if httpResponse.statusCode == 429 {
-            throw YFinanceError.httpStatus(429)
+            throw Self.rateLimitError(httpResponse)
         }
         guard (200...399).contains(httpResponse.statusCode) else {
             throw YFinanceError.httpStatus(httpResponse.statusCode)
@@ -217,7 +244,7 @@ actor YFCrumbStore {
             let (_, postResponse) = try await session.data(for: post)
             if let postHTTP = postResponse as? HTTPURLResponse {
                 if postHTTP.statusCode == 429 {
-                    throw YFinanceError.httpStatus(429)
+                    throw Self.rateLimitError(postHTTP)
                 }
                 guard (200...399).contains(postHTTP.statusCode) else {
                     throw YFinanceError.httpStatus(postHTTP.statusCode)
@@ -244,7 +271,7 @@ actor YFCrumbStore {
             let (_, copyResponse) = try await session.data(for: copy)
             if let copyHTTP = copyResponse as? HTTPURLResponse,
                copyHTTP.statusCode == 429 {
-                throw YFinanceError.httpStatus(429)
+                throw Self.rateLimitError(copyHTTP)
             }
             // copyConsent has historically been tolerant of redirects/non-2xx
             // responses as long as it installs the final Yahoo cookie.
@@ -270,6 +297,9 @@ actor YFCrumbStore {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw YFinanceError.missingData("Expected HTTPURLResponse while fetching Yahoo crumb")
         }
+        if httpResponse.statusCode == 429 {
+            throw Self.rateLimitError(httpResponse)
+        }
         guard (200...299).contains(httpResponse.statusCode) else {
             throw YFinanceError.httpStatus(httpResponse.statusCode)
         }
@@ -277,10 +307,20 @@ actor YFCrumbStore {
         let crumbText = String(decoding: data, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
+        if crumbText.lowercased().contains("too many requests") {
+            throw Self.rateLimitError(httpResponse)
+        }
         guard isPlausibleCrumb(crumbText) else {
             return nil
         }
         return crumbText
+    }
+
+    private static func rateLimitError(_ response: HTTPURLResponse) -> YFinanceError {
+        if let retryAfter = YFRetryAfterParser.parse(response.value(forHTTPHeaderField: "Retry-After")) {
+            return .rateLimited(retryAfter: retryAfter)
+        }
+        return .httpStatus(429)
     }
 
     // An omitted or invalid timeout uses the previous 10-second default.

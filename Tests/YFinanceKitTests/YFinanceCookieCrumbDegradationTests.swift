@@ -13,32 +13,96 @@ final class YFinanceCookieCrumbDegradationTests: XCTestCase {
         super.tearDown()
     }
 
-    func testGetCrumb429DegradesToCrumbLessTargetRequest() async throws {
+    func testCrumbRateLimitIsTerminalEvenForOptionalCrumb() async throws {
+        for status in [429, 200] {
+            CookieCrumbDegradationURLProtocol.reset()
+            let client = YFinanceClient(session: makeSession())
+            CookieCrumbDegradationURLProtocol.handler = { request in
+                guard let url = request.url else { throw CookieCrumbDegradationError.missingURL }
+                if url.host == "fc.yahoo.com" {
+                    return Self.response(url: url, status: 200, body: "ok")
+                }
+                if url.host == "query1.finance.yahoo.com", url.path == "/v1/test/getcrumb" {
+                    return Self.response(url: url, status: status, body: "Too Many Requests", headers: ["Retry-After": "120"])
+                }
+                CookieCrumbDegradationURLProtocol.incrementTargetCount()
+                throw CookieCrumbDegradationError.unexpectedURL(url.absoluteString)
+            }
+
+            do {
+                _ = try await client.rawGet(host: .query2, path: "/v8/finance/chart/AAPL", requiresCrumb: false)
+                XCTFail("Expected bootstrap rate limit")
+            } catch let error as YFinanceError {
+                XCTAssertEqual(error.failureKind, .rateLimited)
+                XCTAssertEqual(error.retryAfter, 120)
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(CookieCrumbDegradationURLProtocol.targetCount, 0)
+        }
+    }
+
+    func testNonAuthenticationFailuresDoNotRefreshYahooSession() async throws {
+        let retries = await YFConfigStore.shared.network.retries
+        for status in [404, 503] {
+            CookieCrumbDegradationURLProtocol.reset()
+            let client = YFinanceClient(session: makeSession())
+            let bootstrapCount = TestURLProtocolCounterState()
+            CookieCrumbDegradationURLProtocol.handler = { request in
+                guard let url = request.url else { throw CookieCrumbDegradationError.missingURL }
+                if url.host == "fc.yahoo.com" {
+                    bootstrapCount.increment()
+                    return Self.response(url: url, status: 200, body: "ok")
+                }
+                if url.path == "/v1/test/getcrumb" {
+                    return Self.response(url: url, status: 200, body: "test-crumb")
+                }
+                if url.host == "query2.finance.yahoo.com", url.path == "/v8/finance/chart/AAPL" {
+                    CookieCrumbDegradationURLProtocol.incrementTargetCount()
+                    return Self.response(url: url, status: status, body: "{}")
+                }
+                bootstrapCount.increment()
+                throw CookieCrumbDegradationError.unexpectedURL(url.absoluteString)
+            }
+            do {
+                _ = try await client.rawGet(host: .query2, path: "/v8/finance/chart/AAPL", requiresCrumb: false)
+                XCTFail("Expected target failure")
+            } catch let error as YFinanceError {
+                XCTAssertEqual(error.httpStatusCode, status)
+            }
+            XCTAssertEqual(bootstrapCount.snapshot(), 1)
+            XCTAssertEqual(CookieCrumbDegradationURLProtocol.targetCount, status == 404 ? 1 : retries + 1)
+        }
+    }
+
+    func testCancelledTransportDoesNotReplayOrRefresh() async throws {
         let client = YFinanceClient(session: makeSession())
+        let bootstrapCount = TestURLProtocolCounterState()
         CookieCrumbDegradationURLProtocol.handler = { request in
             guard let url = request.url else { throw CookieCrumbDegradationError.missingURL }
             if url.host == "fc.yahoo.com" {
+                bootstrapCount.increment()
                 return Self.response(url: url, status: 200, body: "ok")
             }
-            if url.host == "query1.finance.yahoo.com", url.path == "/v1/test/getcrumb" {
-                return Self.response(url: url, status: 429, body: "Too Many Requests")
+            if url.path == "/v1/test/getcrumb" {
+                return Self.response(url: url, status: 200, body: "test-crumb")
             }
             if url.host == "query2.finance.yahoo.com", url.path == "/v8/finance/chart/AAPL" {
-                guard URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                    .queryItems?.contains(where: { $0.name == "crumb" }) != true else {
-                    throw CookieCrumbDegradationError.unexpectedCrumb
-                }
                 CookieCrumbDegradationURLProtocol.incrementTargetCount()
-                return Self.response(url: url, status: 200, body: "{}")
+                throw URLError(.cancelled)
             }
+            bootstrapCount.increment()
             throw CookieCrumbDegradationError.unexpectedURL(url.absoluteString)
         }
-
-        _ = try await client.rawGet(
-            host: .query2,
-            path: "/v8/finance/chart/AAPL",
-            requiresCrumb: false
-        )
+        do {
+            _ = try await client.rawGet(host: .query2, path: "/v8/finance/chart/AAPL", requiresCrumb: false)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {
+            // Cancellation is not retryable or an authentication failure.
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertEqual(bootstrapCount.snapshot(), 1)
         XCTAssertEqual(CookieCrumbDegradationURLProtocol.targetCount, 1)
     }
 
@@ -76,7 +140,7 @@ final class YFinanceCookieCrumbDegradationTests: XCTestCase {
                 return Self.response(url: url, status: 200, body: "ok")
             }
             if url.host == "query1.finance.yahoo.com", url.path == "/v1/test/getcrumb" {
-                return Self.response(url: url, status: 429, body: "Too Many Requests")
+                return Self.response(url: url, status: 200, body: "test-crumb")
             }
             if url.host == "query2.finance.yahoo.com", url.path == "/v8/finance/chart/AAPL" {
                 CookieCrumbDegradationURLProtocol.incrementTargetCount()

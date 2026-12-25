@@ -86,6 +86,29 @@ final class YFinanceResilienceTests: XCTestCase {
         XCTAssertEqual(snapshot.successes, 1)
     }
 
+    func testProviderRetryAfterIsNotCappedByLocalCooldown() async throws {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = TestClock(start)
+        let coordinator = YFRequestCoordinator(
+            policy: YFRequestPolicy(maxConcurrentRequests: 1, maxAttempts: 3, retryJitterFraction: 0,
+                                    baseRateLimitCooldown: 2, maxRateLimitCooldown: 30),
+            clock: clock, jitter: YFZeroJitterSource()
+        )
+        do {
+            let _: Int = try await coordinator.execute(endpoint: "quote", resource: "AAPL") {
+                throw YFinanceError.rateLimited(retryAfter: 120)
+            }
+            XCTFail("Expected rate limit")
+        } catch let error as YFinanceError {
+            XCTAssertEqual(error.retryAfter, 120)
+        }
+        let snapshot = await coordinator.snapshot()
+        XCTAssertEqual(snapshot.cooldownUntil, start.addingTimeInterval(120))
+        _ = try await coordinator.execute(endpoint: "quote", resource: "MSFT") { 1 }
+        let after = await clock.now()
+        XCTAssertGreaterThanOrEqual(after, start.addingTimeInterval(120))
+    }
+
     func testStaleCacheFreshStaleAndExpired() async {
         let cache = YFStaleCache<String, Int>(capacity: 4)
         let start = Date(timeIntervalSince1970: 1_700_000_000)

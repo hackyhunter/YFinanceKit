@@ -281,24 +281,13 @@ public actor YFRequestCoordinator {
                 )
                 throw CancellationError()
             } catch {
-                releasePermit()
                 let kind = YFinanceErrorClassifier.kind(of: error)
 
                 if kind == .rateLimited {
-                    rateLimits += 1
                     failures += 1
-                    rateLimitStreak += 1
-                    if let retryAfter = (error as? YFinanceError)?.retryAfter, retryAfter > 0 {
-                        let now = await clock.now()
-                        let proposed = now.addingTimeInterval(
-                            min(retryAfter, policy.maxRateLimitCooldown)
-                        )
-                        if cooldownUntil == nil || proposed > cooldownUntil! {
-                            cooldownUntil = proposed
-                        }
-                    } else {
-                        await openRateLimitCooldown()
-                    }
+                    // Establish backpressure before waking another queued permit.
+                    await noteRateLimit(retryAfter: (error as? YFinanceError)?.retryAfter)
+                    releasePermit()
                     let endedAt = await clock.now()
                     appendTrace(
                         YFRequestTrace(
@@ -312,6 +301,22 @@ public actor YFRequestCoordinator {
                         )
                     )
                     throw error
+                }
+
+                releasePermit()
+                if Task.isCancelled || YFinanceErrorClassifier.isCancellation(error) {
+                    let endedAt = await clock.now()
+                    appendTrace(
+                        YFRequestTrace(
+                            endpoint: endpoint,
+                            resource: resource,
+                            startedAt: requestStartedAt,
+                            duration: endedAt.timeIntervalSince(requestStartedAt),
+                            attempts: attempt,
+                            outcome: .cancelled
+                        )
+                    )
+                    throw CancellationError()
                 }
 
                 let canRetry = YFinanceErrorClassifier.isTransient(error)
@@ -348,14 +353,15 @@ public actor YFRequestCoordinator {
     public func noteRateLimit(retryAfter: TimeInterval? = nil) async {
         rateLimits += 1
         rateLimitStreak += 1
-        if let retryAfter, retryAfter > 0 {
+        // The local exponential cooldown is capped, but a provider's
+        // Retry-After is a floor (already bounded by the HTTP parser).
+        await openRateLimitCooldown()
+        if let retryAfter, retryAfter.isFinite, retryAfter > 0 {
             let now = await clock.now()
-            let proposed = now.addingTimeInterval(min(retryAfter, policy.maxRateLimitCooldown))
+            let proposed = now.addingTimeInterval(retryAfter)
             if cooldownUntil == nil || proposed > cooldownUntil! {
                 cooldownUntil = proposed
             }
-        } else {
-            await openRateLimitCooldown()
         }
     }
 
@@ -447,8 +453,10 @@ public actor YFRequestCoordinator {
         while let deadline = cooldownUntil {
             let now = await clock.now()
             if now >= deadline {
-                cooldownUntil = nil
-                return
+                // The clock call yields the actor; a newer rate limit may
+                // have extended the deadline in the meantime.
+                if cooldownUntil == deadline { cooldownUntil = nil }
+                continue
             }
             try Task.checkCancellation()
             try await clock.sleep(for: deadline.timeIntervalSince(now))

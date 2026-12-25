@@ -135,6 +135,43 @@ final class YFinanceSessionTests: XCTestCase {
         XCTAssertTrue(sawCopyConsent)
     }
 
+    func testDelayedRejectedCrumbReusesAlreadyRefreshedValue() async throws {
+        let store = YFCrumbStore(session: makeSession(), userAgent: "test-agent")
+        let crumbFetches = TestURLProtocolCounterState()
+        MockYahooURLProtocol.handler = { request in
+            guard let url = request.url else { throw TestError.missingURL }
+            if url.host == "fc.yahoo.com" {
+                return Self.response(url: url, status: 200, body: "ok")
+            }
+            if url.host == "query1.finance.yahoo.com", url.path == "/v1/test/getcrumb" {
+                crumbFetches.increment()
+                return Self.response(url: url, status: 200, body: "obsolete-crumb")
+            }
+            if url.host == "guce.yahoo.com", url.path == "/consent" {
+                return Self.response(url: url, status: 200, body: #"<input name="csrfToken" value="csrf"><input name="sessionId" value="session">"#)
+            }
+            if url.host == "consent.yahoo.com" || (url.host == "guce.yahoo.com" && url.path == "/copyConsent") {
+                return Self.response(url: url, status: 200, body: "ok")
+            }
+            if url.host == "query2.finance.yahoo.com", url.path == "/v1/test/getcrumb" {
+                crumbFetches.increment()
+                return Self.response(url: url, status: 200, body: "refreshed-crumb")
+            }
+            throw TestError.unexpectedURL(url.absoluteString)
+        }
+
+        let original = try await store.currentCrumb()
+        XCTAssertEqual(original, "obsolete-crumb")
+        async let first = store.refreshCrumb(after: original, timeout: 2)
+        async let second = store.refreshCrumb(after: original, timeout: 2)
+        let (a, b) = try await (first, second)
+        XCTAssertEqual(a, "refreshed-crumb")
+        XCTAssertEqual(b, "refreshed-crumb")
+        let delayed = try await store.refreshCrumb(after: original, timeout: 2)
+        XCTAssertEqual(delayed, "refreshed-crumb")
+        XCTAssertEqual(crumbFetches.snapshot(), 2)
+    }
+
     func testCrumbStoreRejectsRateLimitBody() async throws {
         let session = makeSession()
         let store = YFCrumbStore(session: session, userAgent: "test-agent")
