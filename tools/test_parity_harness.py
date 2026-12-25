@@ -51,6 +51,22 @@ class ParityGateTests(unittest.TestCase):
         self.assertEqual(summary["score"], 0)
         self.assertEqual(harness.gate_exit_code(summary), 1)
 
+    def test_mix_of_pass_and_wholly_skipped_symbols_is_not_full_coverage(self):
+        with patch.object(harness, "fetch_swift_snapshot", side_effect=[snapshot(), {}]), patch.object(
+            harness, "fetch_python_snapshot", side_effect=[snapshot(), {}]
+        ):
+            summary = harness.run_harness(
+                package_path=Path("."), symbols=["AAPL", "MSFT"], swift_bin="unused",
+                period="1mo", interval="1d", history_limit=30, earnings_limit=4,
+                income_limit=4, income_freq="yearly", timeout_sec=20,
+            )["summary"]
+        self.assertEqual(summary["score"], 50)
+        self.assertEqual(harness.gate_exit_code(summary), 1)
+
+    def test_boolean_or_overflowing_value_is_not_a_price(self):
+        self.assertIsNone(harness.to_float(True))
+        self.assertIsNone(harness.to_float(10 ** 1000))
+
     def test_valid_market_data_passes_when_optional_surfaces_are_absent(self):
         summary = self.run_fixture(snapshot(), snapshot())
         self.assertEqual(summary["pass"], 1)

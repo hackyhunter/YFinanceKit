@@ -179,7 +179,7 @@ def run_harness(
         counts[symbol_status] += 1
 
     total = len(symbol_reports)
-    scored_total = max(0, total - counts["skip"])
+    scored_total = total  # Missing evidence does not count as successful coverage.
     if scored_total == 0:
         score = 0.0
     else:
@@ -821,13 +821,13 @@ def render_markdown(report: Dict[str, Any]) -> str:
 
 
 def to_float(value: Any) -> Optional[float]:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
         return None
     try:
         num = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if math.isnan(num) or math.isinf(num):
         return None
