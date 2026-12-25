@@ -1383,8 +1383,10 @@ public actor YFinanceClient {
                 bars,
                 start: requestedStart,
                 end: requestedEnd,
-                interval: targetInterval
+                interval: targetInterval,
+                calendar: exchangeCalendar
             )
+            historyEvents = historyEvents.filter { $0.date >= requestedStart && $0.date < requestedEnd }
         }
 
         return YFHistorySeries(
@@ -1403,12 +1405,28 @@ public actor YFinanceClient {
         _ bars: [YFHistoryBar],
         start: Date,
         end: Date,
-        interval: Interval
+        interval: Interval,
+        calendar: Calendar = Calendar(identifier: .iso8601)
     ) -> [YFHistoryBar] {
-        let value = interval.rawValue
-        let clipLower = interval == .oneDay || value.hasSuffix("m") || value.hasSuffix("h")
         return bars.filter { bar in
-            bar.date < end && (!clipLower || bar.date >= start)
+            guard bar.date < end else { return false }
+            if bar.date >= start { return true }
+            // Retain only the earlier candle whose span overlaps start.
+            let spanEnd: Date?
+            switch interval {
+            case .fiveDays:
+                // A five-trading-day candle may include a weekend.
+                spanEnd = calendar.date(byAdding: .day, value: 7, to: bar.date)
+            case .oneWeek:
+                spanEnd = calendar.date(byAdding: .day, value: 7, to: bar.date)
+            case .oneMonth:
+                spanEnd = calendar.date(byAdding: .month, value: 1, to: bar.date)
+            case .threeMonths:
+                spanEnd = calendar.date(byAdding: .month, value: 3, to: bar.date)
+            default:
+                return false
+            }
+            return spanEnd.map { $0 > start } ?? false
         }
     }
 
@@ -1481,7 +1499,8 @@ public actor YFinanceClient {
         for session in meta.tradingPeriods?.regular ?? [] {
             guard let start = session.start else { continue }
             let date = Date(timeIntervalSince1970: TimeInterval(start))
-            sessionOpens[dayKey(for: date, calendar: calendar)] = start
+            let key = dayKey(for: date, calendar: calendar)
+            sessionOpens[key] = min(sessionOpens[key] ?? start, start)
         }
 
         var buckets: [Int: Bucket] = [:]
@@ -1490,7 +1509,7 @@ public actor YFinanceClient {
             let day = dayKey(for: bar.date, calendar: calendar)
             let bucketStart = Self.thirtyMinuteBucketStart(
                 timestamp: timestamp,
-                sessionStart: sessionOpens[day]
+                sessionStart: sessionOpens[day] ?? meta.currentTradingPeriod?.regular?.start
             )
             let key = bucketStart
             let bucketDate = Date(timeIntervalSince1970: TimeInterval(bucketStart))
@@ -1568,6 +1587,10 @@ public actor YFinanceClient {
 
         let sortedBars = bars.sorted { $0.date < $1.date }
         let anchorStart = calendar.startOfDay(for: sortedBars[0].date)
+        let quarterAnchor = Self.quarterAnchorMonth(
+            requestedRange: requestedRange, firstBarDate: anchorStart,
+            asOfDate: Date(), calendar: calendar
+        )
 
         struct Bucket {
             var date: Date
@@ -1588,7 +1611,8 @@ public actor YFinanceClient {
                 targetInterval: targetInterval,
                 anchor: anchorStart,
                 calendar: calendar,
-                ytdWeekly: requestedRange == .yearToDate
+                ytdWeekly: requestedRange == .yearToDate,
+                quarterAnchorMonth: quarterAnchor
             )
 
             if var existing = buckets[key] {
@@ -1651,7 +1675,8 @@ public actor YFinanceClient {
         targetInterval: Interval,
         anchor: Date,
         calendar: Calendar,
-        ytdWeekly: Bool
+        ytdWeekly: Bool,
+        quarterAnchorMonth: Int
     ) -> Date {
         let dayStart = calendar.startOfDay(for: date)
         switch targetInterval {
@@ -1668,14 +1693,30 @@ public actor YFinanceClient {
             comps.day = 1
             return calendar.date(from: comps) ?? dayStart
         case .threeMonths:
-            var comps = calendar.dateComponents([.year, .month], from: dayStart)
-            let month = comps.month ?? 1
-            comps.month = ((month - 1) / 3) * 3 + 1
-            comps.day = 1
-            return calendar.date(from: comps) ?? dayStart
+            return Self.quarterBucketStart(for: dayStart, calendar: calendar, anchorMonth: quarterAnchorMonth)
         default:
             return dayStart
         }
+    }
+
+    // Yahoo anchors YTD quarters in January, max in the first observed
+    // month, and other requests in the current exchange-local month.
+    static func quarterAnchorMonth(
+        requestedRange: Range?, firstBarDate: Date, asOfDate: Date, calendar: Calendar
+    ) -> Int {
+        if requestedRange == .yearToDate { return 1 }
+        if requestedRange == .max { return calendar.component(.month, from: firstBarDate) }
+        return calendar.component(.month, from: asOfDate)
+    }
+
+    // Yahoo's max-history 3mo labels start in the first month of data.
+    static func quarterBucketStart(for date: Date, calendar: Calendar, anchorMonth: Int) -> Date {
+        var parts = calendar.dateComponents([.year, .month], from: date)
+        parts.day = 1
+        let monthStart = calendar.date(from: parts) ?? calendar.startOfDay(for: date)
+        let month = parts.month ?? 1
+        let monthsBack = ((month - anchorMonth) % 3 + 3) % 3
+        return calendar.date(byAdding: .month, value: -monthsBack, to: monthStart) ?? monthStart
     }
 
     // Yahoo's YTD weekly bars anchor to January 1's weekday, not Monday.
@@ -2030,8 +2071,7 @@ public actor YFinanceClient {
             let days = calendar.dateComponents([.day], from: startDay, to: candidateDay).day ?? 0
             return days < 5
         case .oneWeek:
-            let days = calendar.dateComponents([.day], from: startDay, to: candidateDay).day ?? 0
-            return days < 7
+            return Self.inSameISOWeek(startDay, candidateDay, timeZone: calendar.timeZone)
         case .oneMonth:
             let c1 = calendar.dateComponents([.year, .month], from: startDay)
             let c2 = calendar.dateComponents([.year, .month], from: candidateDay)
@@ -2049,6 +2089,14 @@ public actor YFinanceClient {
         default:
             return false
         }
+    }
+
+    // A holiday-shifted weekly opening must not absorb the next Monday.
+    static func inSameISOWeek(_ first: Date, _ second: Date, timeZone: TimeZone) -> Bool {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = timeZone
+        let fields: Set<Calendar.Component> = [.yearForWeekOfYear, .weekOfYear]
+        return first <= second && calendar.dateComponents(fields, from: first) == calendar.dateComponents(fields, from: second)
     }
 
     private func mergeLiveBar(into base: YFHistoryBar, live: YFHistoryBar) -> YFHistoryBar {
@@ -3940,7 +3988,8 @@ public actor YFinanceClient {
             range: meta.range,
             validRanges: meta.validRanges,
             lastTrade: meta.lastTrade,
-            tradingPeriods: meta.tradingPeriods
+            tradingPeriods: meta.tradingPeriods,
+            currentTradingPeriod: meta.currentTradingPeriod
         )
     }
 
@@ -3961,7 +4010,8 @@ public actor YFinanceClient {
             range: meta.range,
             validRanges: meta.validRanges,
             lastTrade: lastTrade,
-            tradingPeriods: meta.tradingPeriods
+            tradingPeriods: meta.tradingPeriods,
+            currentTradingPeriod: meta.currentTradingPeriod
         )
     }
 

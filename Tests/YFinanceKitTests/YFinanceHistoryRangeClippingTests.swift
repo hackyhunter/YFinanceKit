@@ -23,7 +23,7 @@ final class YFinanceHistoryRangeClippingTests: XCTestCase {
     }
 
     func testWeeklyPreservesOverlappingInitialCandle() {
-        let bars = ["2022-12-26", "2023-01-02", "2023-01-09"].map(bar)
+        let bars = ["2022-12-19", "2022-12-26", "2023-01-02", "2023-01-09"].map(bar)
         let clipped = YFinanceClient.clippedHistoryBars(
             bars, start: day("2022-12-28"), end: day("2023-01-05"), interval: .oneWeek
         )

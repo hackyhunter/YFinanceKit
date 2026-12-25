@@ -116,6 +116,7 @@ private enum YFFundamentalKeys {
         "BasicEPS": "EQBQ4",
         "DilutedAverageShares": "EQAFC",
         "BasicAverageShares": "EQEZO",
+        "DividendPerShare": "EQNN0",
     ]
 
     static let income: [String] = [

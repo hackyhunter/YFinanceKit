@@ -38,6 +38,87 @@ YFinanceKit is a native Swift implementation that tracks Python `ranaroussi/yfin
 - PR #3027 GraphQL ticker news: Yahoo retired `/xhr/ncp`; Swift now uses Yahoo Finance's Nexus GraphQL list endpoint with the required `x-yahoo-cg-client-name: finance` header, locale-aware list slugs, bounded cursor pagination, AssetError filtering, and normalization back into the existing `data.tickerStream.stream` envelope so callers remain source-compatible.
 - PR #3029 lookup cache recovery: malformed or transient lookup responses returned under best-effort error suppression are no longer cached as valid empty results. A later request can recover, while genuinely valid empty Yahoo responses remain cacheable.
 
+## December 2026 review: yfinance 1.9.0
+
+Reviewed the 1.8.0 and 1.9.0 release deltas and relevant merged changes against
+Swift main at `14ff2383452a38c6c6aabb08662945739d6cf8e2`.
+Upstream 1.9.0 is `76a51077463d0d493fd11c6dfb5790d26c01f5c3` (2026-12-17).
+The original package and compatibility identifiers remain unchanged until local
+verification. The reviewed-upstream constants are descriptive, not a release claim.
+
+**New targeted ports in this candidate:**
+
+- #3102: `DividendPerShare` uses `EQNN0_12M/3M/TTM` in the typed statement
+  request, preserving existing legacy values and the normal/chunked path.
+- #3096 follow-through: session-aligned 30-minute bins select the earliest
+  regular session for each exchange-local date, falling back to current regular
+  trading period if historical session metadata is absent.
+- #2989: repaired `max` 3-month history anchors quarter labels to the first
+  observed month, YTD to January and other requests to the current
+  exchange-local month, preserving daily reconstruction and actions-disabled behavior.
+- #3043: earnings-date HTML requests use the exact limit; offset is handled by
+  the provider, not applied a second time locally.
+- #3013: weekly live rows merge only inside the same exchange-local ISO week.
+- #2988: calendar response and request keys are committed after successful
+  decoding; most-active query cache keys include market cap and respect force.
+- #3091 follow-through: explicit history clipping retains only possibly
+  overlapping higher-interval bars and clips corporate actions to the window.
+
+**Already covered or structurally different:**
+
+- #3071/#3072/#3073, #3080/#3086, #3076, #3047/#3044, #2968, #3077,
+  #3048/#3064/#3075 are addressed by prior merged ports (see YFinanceKit PRs
+  #7–23). The Swift implementation retains FastInfo rather than following
+  Python-only #3088 deprecation; the raw legacy financial getters are separate.
+- #3074 and #3040: raw ticker calendars retain Yahoo earnings estimate boolean
+  and date epochs; no server-local datetime conversion. #3038: Swift calendars
+  distinguish nil from an actual Unix epoch Date.
+- #3078: history itself does not make a pre-flight ticker timezone request;
+  metadata arrives with the chart. Separate explicitly requested timezone
+  lookup is not the Python history path.
+- #3041: absent intraday tradingPeriods are optional and do not trigger indexing
+  errors; #3053: Swift groups only existing 15-minute bars.
+- #3035/#3005: corporate actions are separate typed events, accumulated into
+  rows by kind, so capital-gains are summed and an unavailable split is not
+  destructive to dividends. #3000: rounding only affects price bars.
+- #2979/#2981/#2984: KWF factor, correct FX symbol for USD dividends conversion,
+  and 60m/1h reconstruction equivalence already present.
+- #2983/#2982: the scrape path does not cache by limit only or use a pandas
+  Series index, so those Python bugs do not translate.
+- #3050/#3055, #3056/#3032, #3052, #3059 and #3054: native Swift
+  numeric query operands/arrays/Date and the absence of Python dependency and
+  pandas indexing machinery remove the specific Python implementation issues.
+- #3039 and #3051: market status and insider dates are raw JSON in Swift;
+  implicit conversion to Python datetime is intentionally not reproduced.
+- #3066/#3079/#3067: Foundation URLSession cookies and file-backed string
+  caches differ from curl_cffi cookie expiry and SQLite storage. No direct
+  transplant of Python pickle/JSON cache handling or timestamp heuristics.
+- #3093: the Swift range API sends `range=max` directly and does not reject
+  the returned `validRanges` list. Yahoo live coverage should still be tested.
+
+**Open follow-ups:** #2990 split-like unexplained level-shift repair is not
+fully equivalent. The upstream algorithm compares persistent daily price
+jumps with aggregated 1h data, rejects real price moves, requires agreement
+of daily/intraday OHLC ratios and inverse volume evidence, and then runs a
+substantial refactor of the split/unit-repair engine. Porting it without Swift
+execution and positive/negative parity fixtures risks silently rewriting real
+crashes/splits. Leave this high-consequence algorithm change for a separately
+verified patch rather than making a heuristic-only repair. #3019's
+integer concurrency cap has no exact Swift facade equivalent yet (existing
+threaded APIs use Bool); legacy raw `incomeStmt()` and table convenience
+retrieval still use quoteSummary rather than the typed modern fundamentals
+pipeline. Exact pandas formatting and optional Python inputs are out of scope.
+
+The upstream dev branch was also compared to main: its newer date-truthiness
+fix preserves Unix epoch zero for Python date parameters (Swift's typed Date
+range does not test timestamp truthiness), and its pandas concatenation
+simplification is not applicable. No extra dev-only behavioral port is needed.
+
+**Validation:** offline fixtures were added for the new behavior, but SwiftPM
+and strict-concurrency execution require an available Swift toolchain. The
+static source gate and diff checks do not establish build/test/live parity.
+Automatic Actions remain disabled and no app pin or stable release changes.
+
 ## Swift hardening beyond direct parity
 
 - `YFRequestCoordinator` centralizes bounded concurrency, transient retry with jitter, shared 429 cooldown, and diagnostics.

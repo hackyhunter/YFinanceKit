@@ -48,9 +48,17 @@ final class YFinanceFinancialsTests: XCTestCase {
 
                 chunkRequests += 1
                 if types.contains("annualTotalRevenue") {
+                    XCTAssertTrue(types.contains("EQNN0_12M"))
                     return Self.response(
                         url: url,
-                        body: #"{"timeseries":{"result":[{"annualTotalRevenue":[{"asOfDate":"2025-09-30","periodType":"12M","currencyCode":"USD","reportedValue":{"raw":1000.0}}]},{"annualNetIncome":[{"asOfDate":"2025-09-30","periodType":"12M","currencyCode":"USD","reportedValue":{"raw":125.0}}]}],"error":null}}"#
+                        body: #"{"timeseries":{"result":[{"annualTotalRevenue":[{"asOfDate":"2025-09-30","periodType":"12M","currencyCode":"USD","reportedValue":{"raw":1000.0}}]},{"annualNetIncome":[{"asOfDate":"2025-09-30","periodType":"12M","currencyCode":"USD","reportedValue":{"raw":125.0}}]},{"EQNN0_12M":[{"asOfDate":"2025-09-30","restatedValue":{"raw":0.49}}]}],"error":null}}"#
+                    )
+                }
+
+                if types.contains("EQNN0_12M") {
+                    return Self.response(
+                        url: url,
+                        body: #"{"timeseries":{"result":[{"EQNN0_12M":[{"asOfDate":"2025-09-30","restatedValue":{"raw":0.49}}]}],"error":null}}"#
                     )
                 }
 
@@ -75,6 +83,7 @@ final class YFinanceFinancialsTests: XCTestCase {
         XCTAssertEqual(statement.fetchMode, .chunkedFallback)
         XCTAssertEqual(statement.latestValue(for: "TotalRevenue"), 1000.0)
         XCTAssertEqual(statement.latestValue(for: "NetIncome"), 125.0)
+        XCTAssertEqual(statement.latestValue(for: "DividendPerShare"), 0.49)
         XCTAssertEqual(statement.periodTable().rowCount, 1)
     }
 
@@ -118,6 +127,46 @@ final class YFinanceFinancialsTests: XCTestCase {
         }
 
         XCTAssertEqual(fundamentalsRequests, 0, "A rate-limited Yahoo session must not fan out into fundamentals chunks")
+    }
+
+    func testDividendPerShareV2IsRequestedAndOnlyFillsMissingLegacyMetric() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FinancialsURLProtocol.self]
+        let client = YFinanceClient(session: URLSession(configuration: configuration))
+        let count = TestURLProtocolCounterState()
+
+        FinancialsURLProtocol.handler = { request in
+            guard let url = request.url else { throw FinancialsTestError.missingURL }
+            if url.host == "fc.yahoo.com" {
+                return Self.response(url: url, body: "ok", contentType: "text/plain")
+            }
+            if url.path == "/v1/test/getcrumb" {
+                return Self.response(url: url, body: "fundamentals-crumb", contentType: "text/plain")
+            }
+            guard url.path.contains("/ws/fundamentals-timeseries/") else {
+                throw FinancialsTestError.unexpectedURL(url.absoluteString)
+            }
+            count.increment()
+            let types = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "type" })?.value?.split(separator: ",") ?? []
+            if url.lastPathComponent == "LEGACY" {
+                XCTAssertTrue(types.contains("EQNN0_3M"))
+                return Self.response(url: url, body: #"{"timeseries":{"result":[{"quarterlyDividendPerShare":[{"asOfDate":"2025-03-31","reportedValue":{"raw":0.45}}]},{"EQNN0_3M":[{"asOfDate":"2025-03-31","restatedValue":{"raw":0.49}},{"asOfDate":"2024-12-31","restatedValue":{"raw":0.43}}]}],"error":null}}"#)
+            }
+            XCTAssertTrue(types.contains("annualDividendPerShare"))
+            XCTAssertTrue(types.contains("EQNN0_12M"))
+            return Self.response(url: url, body: #"{"timeseries":{"result":[{"annualDividendPerShare":[]},{"EQNN0_12M":[{"asOfDate":"2025-03-31","restatedValue":{"raw":0.49}},{"asOfDate":"2024-03-31","restatedValue":{"raw":0.43}}]}],"error":null}}"#)
+        }
+
+        let fallback = try await client.financialStatement(symbol: "FALLBACK", kind: .income)
+        XCTAssertEqual(fallback.latestValue(for: "DividendPerShare"), 0.49)
+        XCTAssertEqual(fallback.value(for: "DividendPerShare", asOfDate: "2024-03-31"), 0.43)
+        XCTAssertEqual(fallback.fetchMode, .singleRequest)
+
+        let legacy = try await client.financialStatement(symbol: "LEGACY", kind: .income, frequency: .quarterly)
+        XCTAssertEqual(legacy.latestValue(for: "DividendPerShare"), 0.45)
+        XCTAssertEqual(legacy.dates, ["2025-03-31"])
+        XCTAssertEqual(count.snapshot(), 2, "No extra round trips for modern keys")
     }
 
     func testTrailingBalanceSheetIsRejected() async throws {

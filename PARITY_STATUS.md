@@ -54,6 +54,15 @@
 - Persistent caches are supported under `set_tz_cache_location(...)` / `set_cache_location(...)` (timezone cache, ISIN->ticker cache, Yahoo crumb cache)
 - Proxy config is supported via `set_config(proxy: ...)` when you construct clients with `await YF.client()` / `await YFinanceClient.configured()`
 
+## Targeted 1.9.0 review
+
+The release has been reviewed for targeted Swift ports, including modern
+dividend-per-share fundamentals, current-session 30m alignment, max-history
+quarter labels, weekly live row boundaries, exact earnings pagination and
+calendar cache correctness. See [the upstream decision log](UPSTREAM_BASELINE.md#december-2026-review-yfinance-190)
+for prior covered changes, intentional differences, remaining gaps, and validation.
+Do not treat this review as verified full 1.9.0 compatibility.
+
 ## Remaining non-parity items
 
 - DataFrame/Series formatting and transformations from pandas are not identical.

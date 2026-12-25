@@ -87,6 +87,7 @@ public actor YFCalendars {
     private var cachedRequestBodies: [YFCalendarType: YFJSONValue] = [:]
     private var cachedCalendars: [YFCalendarType: YFJSONValue] = [:]
     private var mostActiveQuery: YFCalendarQuery = YFCalendarQuery("or", operands: [])
+    private var mostActiveMarketCap: Double?
 
     public init(
         start: Date? = nil,
@@ -131,7 +132,7 @@ public actor YFCalendars {
         }
 
         if filterMostActive && offset == 0 {
-            if let mostActiveQuery = await mostActiveOperand(marketCap: marketCap) {
+            if let mostActiveQuery = await mostActiveOperand(marketCap: marketCap, force: force) {
                 query.append(.query(mostActiveQuery))
             }
         }
@@ -307,11 +308,20 @@ public actor YFCalendars {
             return cached
         }
 
-        cachedRequestBodies[type] = body
-
         let raw = try await client.visualization(body: body)
+        if let error = raw["finance"]?["error"], error != .null, error != .object([:]) {
+            throw YFinanceError.serverError(
+                code: error["code"]?.stringValue ?? "calendar_error",
+                description: error["description"]?.stringValue ?? "Yahoo calendar request failed"
+            )
+        }
         let flattened = Self.flattenVisualization(raw)
-        cachedCalendars[type] = flattened
+        // Commit the matching request/response together only after successful
+        // decoding. A rejected or malformed refresh must not relabel old data.
+        if flattened.arrayValue != nil {
+            cachedRequestBodies[type] = body
+            cachedCalendars[type] = flattened
+        }
         return flattened
     }
 
@@ -325,9 +335,8 @@ public actor YFCalendars {
         ])
     }
 
-    private func mostActiveOperand(marketCap: Double?) async -> YFCalendarQuery? {
-        // Cache semantics mirror Python yfinance: only query once per Calendars instance.
-        if !mostActiveQuery.isEmpty {
+    private func mostActiveOperand(marketCap: Double?, force: Bool) async -> YFCalendarQuery? {
+        if !force, !mostActiveQuery.isEmpty, mostActiveMarketCap == marketCap {
             return mostActiveQuery
         }
 
@@ -358,10 +367,11 @@ public actor YFCalendars {
 
             let query = YFCalendarQuery("or", operands: operands)
             mostActiveQuery = query
+            mostActiveMarketCap = marketCap
             return query
         } catch {
             // Best-effort: if fetching most-actives fails, skip the filter.
-            return mostActiveQuery.isEmpty ? nil : mostActiveQuery
+            return !mostActiveQuery.isEmpty && mostActiveMarketCap == marketCap ? mostActiveQuery : nil
         }
     }
 
