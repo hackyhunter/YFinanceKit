@@ -17,7 +17,7 @@ The latest targeted upstream review is **yfinance 1.9.0** at commit
 `reviewedUpstream*` constants. See [the parity decisions](UPSTREAM_BASELINE.md#december-2026-review-yfinance-190).
 This is a source audit and targeted port, not a verified blanket compatibility bump.
 
-The current `0.2.0-dev.4` snapshot has substantial new resilience/hardening work and should be locally built/tested before being treated as a stable release or used to advance an app pin.
+The current `0.2.0-dev.4` snapshot includes the December 2026 library-wide hardening review. Static source-state checks and the offline Python parity tests passed; the new Swift regression tests have been added and source-reviewed but still require a real SwiftPM/macOS build and test run. Do not treat this as a stable release or advance an app pin before the native verification gates pass.
 
 ## What is implemented
 
@@ -49,11 +49,12 @@ The current `0.2.0-dev.4` snapshot has substantial new resilience/hardening work
   - multi-symbol `quote`, `history`, `download`, `news`
   - Python-like defaults for `Tickers.history`/`download`
   - `tickers` map (`[String: YFTicker]`)
-  - optional threaded parallel fetch
+  - bounded threaded parallel fetch (four concurrent symbols by default, one with `threads: false`)
   - period and start/end history/download
   - Python-signature snake_case overloads
   - multi-symbol table outputs via `historyTable` / `downloadTable`
-  - bounded best-effort `infoResult(maxConcurrentRequests:)` and `getInfo(...)`
+  - bounded best-effort `infoResult(maxConcurrentRequests:)`, `calendarResult(...)`, `historyResult(...)`, and `newsResult(...)`
+  - best-effort history/news results retain successful symbols and per-symbol failures; existing history/download/news methods retain their throwing behavior
 - `download` equivalent
   - `yfDownload(...)` and `YF.download(...)`
   - Python-signature snake_case compatibility
@@ -77,7 +78,8 @@ The current `0.2.0-dev.4` snapshot has substantial new resilience/hardening work
 - ISIN helpers
 - Live stream
   - `WebSocket` + `AsyncWebSocket`
-  - base64 protobuf payload decode into `YFPricingData`
+  - base64 protobuf payload decode into `YFPricingData` with checked lengths and malformed-frame handling
+  - one shared receive loop per asynchronous socket, bounded newest-quote buffers, reconnect with subscription replay, and cancellation when the last consumer leaves
 - Config
   - proxy, retry, debug, cache-directory configuration
   - persistent timezone/ISIN cache support
@@ -96,7 +98,8 @@ The crumb/session layer includes:
 - no independent reuse of a stale persisted crumb from an unrelated cookie session
 - crumb HTTP-status validation
 - rejection of HTML, JSON error bodies, rate-limit bodies, and other implausible crumbs
-- explicit 429 classification
+- explicit rate-limit classification, including crumb bootstrap and a rate-limit body returned with HTTP 200
+- session refresh/replay only on authorization or invalid-session failures; a delayed rejection of an old crumb does not invalidate a newer session
 - fallback when `fc.yahoo.com` is DNS-blocked/unreachable
 - actor serialization so concurrent crumb callers share one bootstrap
 
@@ -134,19 +137,20 @@ _ = (quote, history, diagnostics)
 The resilience layer provides:
 
 - bounded Yahoo concurrency
-- single-flight/coalesced identical quote/history/metadata/financial/info work
-- exponential retry + jitter for transport/5xx-style transient errors
-- no resilience-layer retry for final 429 responses
-- shared stateful rate-limit cooldown
+- subscriber-aware single-flight/coalesced quote/history/metadata/financial/info work, with timeout-sensitive request identity where supported
+- exponential retry + jitter for transport/5xx-style transient errors, with one owning retry budget per coordinated operation
+- cancelled subscribers stop waiting; abandoned shared provider tasks are cancelled
+- no resilience-layer or session-refresh retry for rate-limit responses
+- shared stateful rate-limit cooldown that honors parsed `Retry-After` as a minimum
 - fresh/stale/expired in-memory quote/history caches
 - request/cache/coalescing diagnostics
 - injectable clock/jitter sources for deterministic tests
 
-### Known core rate-limit limitation
+### Rate limits and retry ownership
 
-The legacy query1/query2 request path may still perform one Yahoo cookie-strategy/crumb refresh after a target request fails, including a target 429, before the final 429 reaches `YFRequestCoordinator`.
+A Yahoo rate limit during cookie/crumb bootstrap or a target request is terminal for that attempt, including otherwise optional-crumb endpoints. The shared coordinator opens a cooldown before releasing the queued permit and preserves the parsed `Retry-After` delay even when it exceeds the local exponential cooldown cap. Unrelated 404s, transport failures and cancellation do not trigger cookie/crumb refresh.
 
-The resilience layer never adds another retry after that final 429. A future local surgical core change should skip session refresh for target 429 responses and expose `Retry-After` response headers.
+Direct compatibility calls retain their configured raw retry budget; calls managed by the resilient coordinator use its bounded transient retry policy instead of stacking raw retries underneath it. These changes have been source-reviewed and have offline Swift regression cases, but still need native Swift verification.
 
 ## Financial statements
 
@@ -164,9 +168,9 @@ The implementation:
 
 1. attempts one fundamentals-timeseries request
 2. validates empty/error payloads
-3. reactively falls back to 60-key chunks when a long URL fails
-4. merges chunks into typed statement data
-5. does not fan out chunk requests for auth/rate-limit backpressure that shorter URLs cannot fix
+3. reactively falls back to 60-key chunks for eligible empty or failed responses, including long-URL failures
+4. merges valid chunks into typed statement data; a valid empty chunk is allowed, but any failed/malformed chunk aborts the statement rather than reporting partial results as complete
+5. rejects metadata-only/all-unusable statements and does not fan out chunk requests for auth, rate-limit backpressure or cancellation
 
 ## History integrity and repair safety
 
@@ -179,7 +183,7 @@ if !report.isValid {
 }
 ```
 
-Checks include duplicate/non-monotonic timestamps, invalid OHLC, negative volume, non-finite values, and classic unexplained 100x/0.01x jumps.
+Checks include duplicate/non-monotonic or unrepresentable timestamps, invalid OHLC, negative volume, non-finite values, and classic unexplained 100x/0.01x jumps. Chart/session/corporate-action dates and explicit request dates are checked before integer conversion or exchange-calendar processing; out-of-range dates yield structured errors. Checked volume conversions and protobuf length prefixes return missing volume or decoder errors rather than trapping.
 
 Additional conservative hardening APIs include:
 
@@ -263,7 +267,7 @@ Outputs:
 - `artifacts/parity_report.json`
 - `artifacts/parity_report.md`
 
-The harness compares normalized Swift and Python yfinance output for selected quote/history/earnings/financial surfaces with tolerance-based checks.
+The harness compares normalized Swift and Python yfinance output for selected quote/history/earnings/financial surfaces with tolerance-based checks. Optional missing earnings/income cannot hide failed core quote/history comparisons; missing core evidence, gross individual bar mismatches, and wholly skipped symbols fail the gate. The deterministic offline Python tests run without Yahoo or Swift dependencies.
 
 ## Verification
 
@@ -273,9 +277,9 @@ Run locally:
 
 ```bash
 bash tools/verify.sh
-bash tools/strict-concurrency.sh
+bash tools/strict-concurrency-audit.sh
 ```
 
-The second command runs the package tests with complete Swift strict-concurrency checking enabled.
+The second command builds and tests the package with complete Swift strict-concurrency checking and warnings treated as errors. Run the manual live parity gate on the tested commit before advancing an app pin.
 
 Do not tag a stable package release or advance a production app pin until both commands pass on a real checkout.
