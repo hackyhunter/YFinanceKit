@@ -1587,6 +1587,10 @@ public actor YFinanceClient {
 
         let sortedBars = bars.sorted { $0.date < $1.date }
         let anchorStart = calendar.startOfDay(for: sortedBars[0].date)
+        let quarterAnchor = Self.quarterAnchorMonth(
+            requestedRange: requestedRange, firstBarDate: anchorStart,
+            asOfDate: Date(), calendar: calendar
+        )
 
         struct Bucket {
             var date: Date
@@ -1608,7 +1612,7 @@ public actor YFinanceClient {
                 anchor: anchorStart,
                 calendar: calendar,
                 ytdWeekly: requestedRange == .yearToDate,
-                maxQuarter: requestedRange == .max
+                quarterAnchorMonth: quarterAnchor
             )
 
             if var existing = buckets[key] {
@@ -1672,7 +1676,7 @@ public actor YFinanceClient {
         anchor: Date,
         calendar: Calendar,
         ytdWeekly: Bool,
-        maxQuarter: Bool
+        quarterAnchorMonth: Int
     ) -> Date {
         let dayStart = calendar.startOfDay(for: date)
         switch targetInterval {
@@ -1689,11 +1693,20 @@ public actor YFinanceClient {
             comps.day = 1
             return calendar.date(from: comps) ?? dayStart
         case .threeMonths:
-            let anchorMonth = maxQuarter ? calendar.component(.month, from: anchor) : 1
-            return Self.quarterBucketStart(for: dayStart, calendar: calendar, anchorMonth: anchorMonth)
+            return Self.quarterBucketStart(for: dayStart, calendar: calendar, anchorMonth: quarterAnchorMonth)
         default:
             return dayStart
         }
+    }
+
+    // Yahoo anchors YTD quarters in January, max in the first observed
+    // month, and other requests in the current exchange-local month.
+    static func quarterAnchorMonth(
+        requestedRange: Range?, firstBarDate: Date, asOfDate: Date, calendar: Calendar
+    ) -> Int {
+        if requestedRange == .yearToDate { return 1 }
+        if requestedRange == .max { return calendar.component(.month, from: firstBarDate) }
+        return calendar.component(.month, from: asOfDate)
     }
 
     // Yahoo's max-history 3mo labels start in the first month of data.

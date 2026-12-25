@@ -34,6 +34,23 @@ final class YFinance19PortTests: XCTestCase {
                        f.date(from: "2021-01-01T00:00:00Z")!)
     }
 
+    func testQuarterAnchorUsesRequestedRangeAndExchangeLocalCurrentMonth() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let f = ISO8601DateFormatter()
+        let first = f.date(from: "2020-02-03T00:00:00Z")!
+        // Already March in Tokyo, though still February in UTC.
+        let now = f.date(from: "2025-02-28T16:00:00Z")!
+        XCTAssertEqual(YFinanceClient.quarterAnchorMonth(requestedRange: .yearToDate,
+            firstBarDate: first, asOfDate: now, calendar: calendar), 1)
+        XCTAssertEqual(YFinanceClient.quarterAnchorMonth(requestedRange: .max,
+            firstBarDate: first, asOfDate: now, calendar: calendar), 2)
+        XCTAssertEqual(YFinanceClient.quarterAnchorMonth(requestedRange: .oneYear,
+            firstBarDate: first, asOfDate: now, calendar: calendar), 3)
+        XCTAssertEqual(YFinanceClient.quarterAnchorMonth(requestedRange: nil,
+            firstBarDate: first, asOfDate: now, calendar: calendar), 3)
+    }
+
     func testWeeklyLiveBarDoesNotMergeNextMonday() {
         let f = ISO8601DateFormatter()
         let tuesday = f.date(from: "2025-09-02T14:30:00Z")!

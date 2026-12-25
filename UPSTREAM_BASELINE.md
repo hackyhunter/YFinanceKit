@@ -54,7 +54,8 @@ verification. The reviewed-upstream constants are descriptive, not a release cla
   regular session for each exchange-local date, falling back to current regular
   trading period if historical session metadata is absent.
 - #2989: repaired `max` 3-month history anchors quarter labels to the first
-  observed month, preserving daily reconstruction and actions-disabled behavior.
+  observed month, YTD to January and other requests to the current
+  exchange-local month, preserving daily reconstruction and actions-disabled behavior.
 - #3043: earnings-date HTML requests use the exact limit; offset is handled by
   the provider, not applied a second time locally.
 - #3013: weekly live rows merge only inside the same exchange-local ISO week.
@@ -96,12 +97,22 @@ verification. The reviewed-upstream constants are descriptive, not a release cla
   the returned `validRanges` list. Yahoo live coverage should still be tested.
 
 **Open follow-ups:** #2990 split-like unexplained level-shift repair is not
-fully equivalent (needs conservative finer-interval validation); #3019's
+fully equivalent. The upstream algorithm compares persistent daily price
+jumps with aggregated 1h data, rejects real price moves, requires agreement
+of daily/intraday OHLC ratios and inverse volume evidence, and then runs a
+substantial refactor of the split/unit-repair engine. Porting it without Swift
+execution and positive/negative parity fixtures risks silently rewriting real
+crashes/splits. Leave this high-consequence algorithm change for a separately
+verified patch rather than making a heuristic-only repair. #3019's
 integer concurrency cap has no exact Swift facade equivalent yet (existing
 threaded APIs use Bool); legacy raw `incomeStmt()` and table convenience
 retrieval still use quoteSummary rather than the typed modern fundamentals
-pipeline. Non-max, non-YTD repaired three-month alignment remains a parity
-follow-up. Exact pandas formatting and optional Python inputs are out of scope.
+pipeline. Exact pandas formatting and optional Python inputs are out of scope.
+
+The upstream dev branch was also compared to main: its newer date-truthiness
+fix preserves Unix epoch zero for Python date parameters (Swift's typed Date
+range does not test timestamp truthiness), and its pandas concatenation
+simplification is not applicable. No extra dev-only behavioral port is needed.
 
 **Validation:** offline fixtures were added for the new behavior, but SwiftPM
 and strict-concurrency execution require an available Swift toolchain. The
