@@ -86,53 +86,14 @@ public struct YFTickers: Sendable, CustomStringConvertible {
         timeout: TimeInterval? = nil
     ) async throws -> [String: YFHistorySeries] {
         let requestedEvents: Set<YFinanceClient.HistoryEvent> = actions ? [.dividends, .splits, .capitalGains] : []
-        if !threads {
-            var map: [String: YFHistorySeries] = [:]
-            map.reserveCapacity(symbols.count)
-            for symbol in symbols {
-                map[symbol] = try await client.history(
-                    symbol: symbol,
-                    range: period,
-                    interval: interval,
-                    includePrePost: prepost,
-                    events: requestedEvents,
-                    autoAdjust: autoAdjust,
-                    backAdjust: backAdjust,
-                    repair: repair,
-                    keepNa: keepNa,
-                    rounding: rounding,
-                    timeout: timeout
-                )
-            }
-            return map
-        }
-
-        return try await withThrowingTaskGroup(of: (String, YFHistorySeries).self) { group in
-            for symbol in symbols {
-                group.addTask { [client] in
-                    let series = try await client.history(
-                        symbol: symbol,
-                        range: period,
-                        interval: interval,
-                        includePrePost: prepost,
-                        events: requestedEvents,
-                        autoAdjust: autoAdjust,
-                        backAdjust: backAdjust,
-                        repair: repair,
-                        keepNa: keepNa,
-                        rounding: rounding,
-                        timeout: timeout
-                    )
-                    return (symbol, series)
-                }
-            }
-
-            var map: [String: YFHistorySeries] = [:]
-            map.reserveCapacity(symbols.count)
-            for try await (symbol, series) in group {
-                map[symbol] = series
-            }
-            return map
+        let client = self.client
+        return try await YFBulkRequests.strictValues(symbols: symbols, maxConcurrentRequests: threads ? 4 : 1) { symbol in
+            try await client.history(
+                symbol: symbol, range: period,
+                interval: interval, includePrePost: prepost, events: requestedEvents,
+                autoAdjust: autoAdjust, backAdjust: backAdjust, repair: repair,
+                keepNa: keepNa, rounding: rounding, timeout: timeout
+            )
         }
     }
 
@@ -150,53 +111,14 @@ public struct YFTickers: Sendable, CustomStringConvertible {
         timeout: TimeInterval? = nil
     ) async throws -> [String: YFHistorySeries] {
         let requestedEvents: Set<YFinanceClient.HistoryEvent> = actions ? [.dividends, .splits, .capitalGains] : []
-        if !threads {
-            var map: [String: YFHistorySeries] = [:]
-            map.reserveCapacity(symbols.count)
-            for symbol in symbols {
-                map[symbol] = try await client.history(
-                    symbol: symbol,
-                    period: period,
-                    interval: interval,
-                    includePrePost: prepost,
-                    events: requestedEvents,
-                    autoAdjust: autoAdjust,
-                    backAdjust: backAdjust,
-                    repair: repair,
-                    keepNa: keepNa,
-                    rounding: rounding,
-                    timeout: timeout
-                )
-            }
-            return map
-        }
-
-        return try await withThrowingTaskGroup(of: (String, YFHistorySeries).self) { group in
-            for symbol in symbols {
-                group.addTask { [client] in
-                    let series = try await client.history(
-                        symbol: symbol,
-                        period: period,
-                        interval: interval,
-                        includePrePost: prepost,
-                        events: requestedEvents,
-                        autoAdjust: autoAdjust,
-                        backAdjust: backAdjust,
-                        repair: repair,
-                        keepNa: keepNa,
-                        rounding: rounding,
-                        timeout: timeout
-                    )
-                    return (symbol, series)
-                }
-            }
-
-            var map: [String: YFHistorySeries] = [:]
-            map.reserveCapacity(symbols.count)
-            for try await (symbol, series) in group {
-                map[symbol] = series
-            }
-            return map
+        let client = self.client
+        return try await YFBulkRequests.strictValues(symbols: symbols, maxConcurrentRequests: threads ? 4 : 1) { symbol in
+            try await client.history(
+                symbol: symbol, period: period,
+                interval: interval, includePrePost: prepost, events: requestedEvents,
+                autoAdjust: autoAdjust, backAdjust: backAdjust, repair: repair,
+                keepNa: keepNa, rounding: rounding, timeout: timeout
+            )
         }
     }
 
@@ -215,55 +137,14 @@ public struct YFTickers: Sendable, CustomStringConvertible {
         timeout: TimeInterval? = nil
     ) async throws -> [String: YFHistorySeries] {
         let requestedEvents: Set<YFinanceClient.HistoryEvent> = actions ? [.dividends, .splits, .capitalGains] : []
-        if !threads {
-            var map: [String: YFHistorySeries] = [:]
-            map.reserveCapacity(symbols.count)
-            for symbol in symbols {
-                map[symbol] = try await client.history(
-                    symbol: symbol,
-                    start: start,
-                    end: end,
-                    interval: interval,
-                    includePrePost: prepost,
-                    events: requestedEvents,
-                    autoAdjust: autoAdjust,
-                    backAdjust: backAdjust,
-                    repair: repair,
-                    keepNa: keepNa,
-                    rounding: rounding,
-                    timeout: timeout
-                )
-            }
-            return map
-        }
-
-        return try await withThrowingTaskGroup(of: (String, YFHistorySeries).self) { group in
-            for symbol in symbols {
-                group.addTask { [client] in
-                    let series = try await client.history(
-                        symbol: symbol,
-                        start: start,
-                        end: end,
-                        interval: interval,
-                        includePrePost: prepost,
-                        events: requestedEvents,
-                        autoAdjust: autoAdjust,
-                        backAdjust: backAdjust,
-                        repair: repair,
-                        keepNa: keepNa,
-                        rounding: rounding,
-                        timeout: timeout
-                    )
-                    return (symbol, series)
-                }
-            }
-
-            var map: [String: YFHistorySeries] = [:]
-            map.reserveCapacity(symbols.count)
-            for try await (symbol, series) in group {
-                map[symbol] = series
-            }
-            return map
+        let client = self.client
+        return try await YFBulkRequests.strictValues(symbols: symbols, maxConcurrentRequests: threads ? 4 : 1) { symbol in
+            try await client.history(
+                symbol: symbol, start: start, end: end,
+                interval: interval, includePrePost: prepost, events: requestedEvents,
+                autoAdjust: autoAdjust, backAdjust: backAdjust, repair: repair,
+                keepNa: keepNa, rounding: rounding, timeout: timeout
+            )
         }
     }
 
@@ -282,55 +163,71 @@ public struct YFTickers: Sendable, CustomStringConvertible {
         timeout: TimeInterval? = nil
     ) async throws -> [String: YFHistorySeries] {
         let requestedEvents: Set<YFinanceClient.HistoryEvent> = actions ? [.dividends, .splits, .capitalGains] : []
-        if !threads {
-            var map: [String: YFHistorySeries] = [:]
-            map.reserveCapacity(symbols.count)
-            for symbol in symbols {
-                map[symbol] = try await client.history(
-                    symbol: symbol,
-                    start: start,
-                    end: end,
-                    interval: interval,
-                    includePrePost: prepost,
-                    events: requestedEvents,
-                    autoAdjust: autoAdjust,
-                    backAdjust: backAdjust,
-                    repair: repair,
-                    keepNa: keepNa,
-                    rounding: rounding,
-                    timeout: timeout
-                )
-            }
-            return map
+        let client = self.client
+        return try await YFBulkRequests.strictValues(symbols: symbols, maxConcurrentRequests: threads ? 4 : 1) { symbol in
+            try await client.history(
+                symbol: symbol, start: start, end: end,
+                interval: interval, includePrePost: prepost, events: requestedEvents,
+                autoAdjust: autoAdjust, backAdjust: backAdjust, repair: repair,
+                keepNa: keepNa, rounding: rounding, timeout: timeout
+            )
         }
+    }
 
-        return try await withThrowingTaskGroup(of: (String, YFHistorySeries).self) { group in
-            for symbol in symbols {
-                group.addTask { [client] in
-                    let series = try await client.history(
-                        symbol: symbol,
-                        start: start,
-                        end: end,
-                        interval: interval,
-                        includePrePost: prepost,
-                        events: requestedEvents,
-                        autoAdjust: autoAdjust,
-                        backAdjust: backAdjust,
-                        repair: repair,
-                        keepNa: keepNa,
-                        rounding: rounding,
-                        timeout: timeout
-                    )
-                    return (symbol, series)
-                }
-            }
+    /// Bounded best-effort history: one unavailable symbol does not erase
+    /// successful siblings. Cancellation still cancels the whole batch.
+    public func historyResult(
+        period: YFinanceClient.Range = .oneMonth,
+        interval: YFinanceClient.Interval = .oneDay,
+        prepost: Bool = false,
+        actions: Bool = true,
+        autoAdjust: Bool = true,
+        backAdjust: Bool = false,
+        repair: Bool = false,
+        keepNa: Bool = false,
+        rounding: Bool = false,
+        maxConcurrentRequests: Int = 4,
+        timeout: TimeInterval? = nil
+    ) async throws -> YFMultiSymbolResult<YFHistorySeries> {
+        let requestedEvents: Set<YFinanceClient.HistoryEvent> = actions ? [.dividends, .splits, .capitalGains] : []
+        let client = self.client
+        return try await YFBulkRequests.bestEffort(
+            symbols: symbols, endpoint: "multi-history", maxConcurrentRequests: maxConcurrentRequests
+        ) { symbol in
+            try await client.history(
+                symbol: symbol, range: period,
+                interval: interval, includePrePost: prepost, events: requestedEvents,
+                autoAdjust: autoAdjust, backAdjust: backAdjust, repair: repair,
+                keepNa: keepNa, rounding: rounding, timeout: timeout
+            )
+        }
+    }
 
-            var map: [String: YFHistorySeries] = [:]
-            map.reserveCapacity(symbols.count)
-            for try await (symbol, series) in group {
-                map[symbol] = series
-            }
-            return map
+    public func historyResult(
+        start: Date,
+        end: Date = Date(),
+        interval: YFinanceClient.Interval = .oneDay,
+        prepost: Bool = false,
+        actions: Bool = true,
+        autoAdjust: Bool = true,
+        backAdjust: Bool = false,
+        repair: Bool = false,
+        keepNa: Bool = false,
+        rounding: Bool = false,
+        maxConcurrentRequests: Int = 4,
+        timeout: TimeInterval? = nil
+    ) async throws -> YFMultiSymbolResult<YFHistorySeries> {
+        let requestedEvents: Set<YFinanceClient.HistoryEvent> = actions ? [.dividends, .splits, .capitalGains] : []
+        let client = self.client
+        return try await YFBulkRequests.bestEffort(
+            symbols: symbols, endpoint: "multi-history", maxConcurrentRequests: maxConcurrentRequests
+        ) { symbol in
+            try await client.history(
+                symbol: symbol, start: start, end: end,
+                interval: interval, includePrePost: prepost, events: requestedEvents,
+                autoAdjust: autoAdjust, backAdjust: backAdjust, repair: repair,
+                keepNa: keepNa, rounding: rounding, timeout: timeout
+            )
         }
     }
 
@@ -711,31 +608,24 @@ public struct YFTickers: Sendable, CustomStringConvertible {
         tab: YFNewsTab = .news,
         threads: Bool = true
     ) async throws -> [String: [YFJSONValue]] {
-        if !threads {
-            var output: [String: [YFJSONValue]] = [:]
-            output.reserveCapacity(symbols.count)
-            for symbol in symbols {
-                let ticker = YFTicker(symbol: symbol, client: client)
-                output[symbol] = try await ticker.news(count: count, tab: tab).arrayValue ?? []
-            }
-            return output
+        let client = self.client
+        return try await YFBulkRequests.strictValues(symbols: symbols, maxConcurrentRequests: threads ? 4 : 1) { symbol in
+            let ticker = YFTicker(symbol: symbol, client: client)
+            return try await ticker.news(count: count, tab: tab).arrayValue ?? []
         }
+    }
 
-        return try await withThrowingTaskGroup(of: (String, [YFJSONValue]).self) { group in
-            for symbol in symbols {
-                group.addTask { [client] in
-                    let ticker = YFTicker(symbol: symbol, client: client)
-                    let items = try await ticker.news(count: count, tab: tab).arrayValue ?? []
-                    return (symbol, items)
-                }
-            }
-
-            var output: [String: [YFJSONValue]] = [:]
-            output.reserveCapacity(symbols.count)
-            for try await (symbol, items) in group {
-                output[symbol] = items
-            }
-            return output
+    public func newsResult(
+        count: Int = 10,
+        tab: YFNewsTab = .news,
+        maxConcurrentRequests: Int = 4
+    ) async throws -> YFMultiSymbolResult<[YFJSONValue]> {
+        let client = self.client
+        return try await YFBulkRequests.bestEffort(
+            symbols: symbols, endpoint: "multi-news", maxConcurrentRequests: maxConcurrentRequests
+        ) { symbol in
+            let ticker = YFTicker(symbol: symbol, client: client)
+            return try await ticker.news(count: count, tab: tab).arrayValue ?? []
         }
     }
 
