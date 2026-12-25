@@ -18,14 +18,14 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
-import pandas as pd
-import yfinance as yf
+if TYPE_CHECKING:
+    import yfinance as yf
 
 
 DEFAULT_SYMBOLS = ["AAPL", "MSFT", "NVDA", "TSLA", "VOO", "BTC-USD"]
-STATUS_ORDER = {"pass": 0, "warn": 1, "fail": 2, "skip": 3}
+STATUS_ORDER = {"skip": -1, "pass": 0, "warn": 1, "fail": 2}
 
 
 @dataclass
@@ -105,7 +105,7 @@ def main() -> int:
     )
     print(f"JSON: {output_json}")
     print(f"MD:   {output_md}")
-    return 0 if summary["fail"] == 0 else 1
+    return gate_exit_code(summary)
 
 
 def resolve_output_path(package_path: Path, raw: str) -> Path:
@@ -157,7 +157,7 @@ def run_harness(
         )
 
         comparisons = compare_symbol(swift_snapshot, python_snapshot)
-        symbol_status = worst_status([c.status for c in comparisons.values()])
+        symbol_status = summarize_symbol(comparisons)
 
         symbol_report = {
             "symbol": symbol,
@@ -179,9 +179,9 @@ def run_harness(
         counts[symbol_status] += 1
 
     total = len(symbol_reports)
-    scored_total = max(0, total - counts["skip"])
+    scored_total = total  # Missing evidence does not count as successful coverage.
     if scored_total == 0:
-        score = 100.0
+        score = 0.0
     else:
         score = max(0.0, ((counts["pass"] + 0.5 * counts["warn"]) / scored_total) * 100.0)
 
@@ -305,6 +305,8 @@ def fetch_python_snapshot(
     income_limit: int,
     income_freq: str,
 ) -> Dict[str, Any]:
+    import yfinance as yf
+
     ticker = yf.Ticker(symbol)
     errors: List[Dict[str, str]] = []
 
@@ -485,6 +487,14 @@ def compare_quote(swift: Any, py: Any) -> CompareResult:
     swift = swift if isinstance(swift, dict) else {}
     py = py if isinstance(py, dict) else {}
 
+    # Identifiers alone are not evidence that two quotes agree.
+    s_price = to_float(swift.get("regularMarketPrice"))
+    p_price = to_float(py.get("regularMarketPrice"))
+    if s_price is None and p_price is None:
+        return CompareResult("skip", "No quote prices to compare", {"overlap": 0}, [])
+    if s_price is None or p_price is None:
+        return CompareResult("fail", "Quote price present on only one side", {"overlap": 0}, [])
+
     issues: List[str] = []
     warns = 0
     fails = 0
@@ -521,7 +531,10 @@ def compare_quote(swift: Any, py: Any) -> CompareResult:
             issues.append(f"{field}: missing side swift={s} python={p}")
             continue
         if not nearly_equal(s, p, rel_tol=tolerance, abs_tol=1e-6):
-            warns += 1
+            if field == "regularMarketPrice" and not nearly_equal(s, p, rel_tol=0.10, abs_tol=1e-6):
+                fails += 1
+            else:
+                warns += 1
             issues.append(f"{field}: swift={s:.6g} python={p:.6g}")
 
     status = "pass"
@@ -565,19 +578,36 @@ def compare_history(swift: Any, py: Any) -> CompareResult:
             [],
         )
 
+    # Dict-based comparison would otherwise silently collapse duplicate bars.
+    if len(swift_map) != len(swift_rows) or len(py_map) != len(py_rows):
+        return CompareResult(
+            "fail", "Duplicate or missing history timestamps",
+            {"swift_count": len(swift_rows), "python_count": len(py_rows), "overlap": len(overlap_dates)}, [],
+        )
+
     close_diffs: List[float] = []
+    missing_closes = 0
     for date in overlap_dates:
         s_close = to_float(swift_map[date].get("close"))
         p_close = to_float(py_map[date].get("close"))
         if s_close is None or p_close is None:
+            if s_close is not None or p_close is not None:
+                missing_closes += 1
             continue
         denom = max(abs(p_close), 1e-9)
         close_diffs.append(abs(s_close - p_close) / denom)
 
-    avg_diff = (sum(close_diffs) / len(close_diffs)) if close_diffs else 0.0
-    count_delta = abs(len(swift_rows) - len(py_rows))
+    if not close_diffs:
+        return CompareResult("fail", "No comparable closing prices", {"overlap": len(overlap_dates), "numeric_overlap": 0}, [])
 
-    if avg_diff <= 0.03 and count_delta <= 2:
+    avg_diff = sum(close_diffs) / len(close_diffs)
+    max_diff = max(close_diffs)
+    count_delta = abs(len(swift_rows) - len(py_rows))
+    date_coverage = len(overlap_dates) / max(len(swift_rows), len(py_rows))
+
+    if missing_closes or max_diff > 0.10 or date_coverage < 0.8:
+        status = "fail"
+    elif avg_diff <= 0.03 and count_delta <= 2:
         status = "pass"
     elif avg_diff <= 0.10:
         status = "warn"
@@ -585,6 +615,12 @@ def compare_history(swift: Any, py: Any) -> CompareResult:
         status = "fail"
 
     issues = []
+    if missing_closes:
+        issues.append(f"one-sided missing closes={missing_closes}")
+    if max_diff > 0.10:
+        issues.append(f"max close rel diff={max_diff:.4f}")
+    if date_coverage < 0.8:
+        issues.append(f"date coverage={date_coverage:.1%}")
     if count_delta > 2:
         issues.append(f"bar count delta={count_delta}")
     if avg_diff > 0.03:
@@ -598,6 +634,10 @@ def compare_history(swift: Any, py: Any) -> CompareResult:
             "python_count": len(py_rows),
             "overlap": len(overlap_dates),
             "avg_close_rel_diff": avg_diff,
+            "max_close_rel_diff": max_diff,
+            "numeric_overlap": len(close_diffs),
+            "date_coverage": date_coverage,
+            "missing_closes": missing_closes,
         },
         issues=issues,
     )
@@ -626,16 +666,23 @@ def compare_earnings(swift: Any, py: Any) -> CompareResult:
         return CompareResult("warn", "No overlapping earnings dates", {"overlap": 0}, [])
 
     diffs: List[float] = []
+    one_sided_values = 0
     for date in overlap:
         for field in ("epsEstimate", "epsActual"):
             s = to_float(swift_map[date].get(field))
             p = to_float(py_map[date].get(field))
             if s is None or p is None:
+                if s is not None or p is not None:
+                    one_sided_values += 1
                 continue
             denom = max(abs(p), 1e-9)
             diffs.append(abs(s - p) / denom)
 
-    avg_diff = (sum(diffs) / len(diffs)) if diffs else 0.0
+    if one_sided_values:
+        return CompareResult("fail", "Earnings values missing on one side", {"overlap": len(overlap), "one_sided_values": one_sided_values}, [])
+    if not diffs:
+        return CompareResult("skip", "No comparable EPS values", {"overlap": len(overlap), "numeric_overlap": 0}, [])
+    avg_diff = sum(diffs) / len(diffs)
     if len(overlap) >= 2 and avg_diff <= 0.10:
         status = "pass"
     elif avg_diff <= 0.25:
@@ -680,16 +727,23 @@ def compare_income(swift: Any, py: Any) -> CompareResult:
         return CompareResult("warn", "No overlapping income years", {"overlap": 0}, [])
 
     diffs: List[float] = []
+    one_sided_values = 0
     for year in overlap:
         for field in ("totalRevenue", "netIncome"):
             s = to_float(swift_map[year].get(field))
             p = to_float(py_map[year].get(field))
             if s is None or p is None:
+                if s is not None or p is not None:
+                    one_sided_values += 1
                 continue
             denom = max(abs(p), 1e-9)
             diffs.append(abs(s - p) / denom)
 
-    avg_diff = (sum(diffs) / len(diffs)) if diffs else 0.0
+    if one_sided_values:
+        return CompareResult("fail", "Income values missing on one side", {"overlap": len(overlap), "one_sided_values": one_sided_values}, [])
+    if not diffs:
+        return CompareResult("skip", "No comparable income values", {"overlap": len(overlap), "numeric_overlap": 0}, [])
+    avg_diff = sum(diffs) / len(diffs)
     if len(overlap) >= 2 and avg_diff <= 0.15:
         status = "pass"
     elif avg_diff <= 0.35:
@@ -767,13 +821,13 @@ def render_markdown(report: Dict[str, Any]) -> str:
 
 
 def to_float(value: Any) -> Optional[float]:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
         return None
     try:
         num = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if math.isnan(num) or math.isinf(num):
         return None
@@ -810,6 +864,8 @@ def nearly_equal(a: float, b: float, rel_tol: float, abs_tol: float = 1e-9) -> b
 
 
 def normalize_index_date(value: Any, include_time: bool) -> Optional[str]:
+    import pandas as pd
+
     if value is None:
         return None
     if isinstance(value, pd.Timestamp):
@@ -830,6 +886,8 @@ def normalize_index_date(value: Any, include_time: bool) -> Optional[str]:
 
 
 def normalize_timestamp_like(value: Any) -> Optional[str]:
+    import pandas as pd
+
     if value is None:
         return None
     if isinstance(value, pd.Timestamp):
@@ -885,11 +943,27 @@ def find_index_key(index_map: Dict[str, Any], candidates: Iterable[str]) -> Any:
 
 
 def worst_status(statuses: Iterable[str]) -> str:
-    worst = "pass"
+    worst = "skip"
     for status in statuses:
         if STATUS_ORDER.get(status, 99) > STATUS_ORDER.get(worst, 0):
             worst = status
     return worst
+
+
+def summarize_symbol(comparisons: Dict[str, CompareResult]) -> str:
+    status = worst_status(c.status for c in comparisons.values())
+    # Earnings/income are optional for funds and indices. Quote and history
+    # are not: optional passes must not conceal absent market-data evidence.
+    if status not in {"fail", "skip"} and any(
+        comparisons[name].status == "skip" for name in ("quote", "history")
+    ):
+        return "fail"
+    return status
+
+
+def gate_exit_code(summary: Dict[str, Any]) -> int:
+    # A completely untested symbol is not a successful live gate.
+    return 0 if summary["fail"] == 0 and summary["skip"] == 0 and summary["total"] > 0 else 1
 
 
 if __name__ == "__main__":
