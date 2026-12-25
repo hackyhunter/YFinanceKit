@@ -96,14 +96,20 @@ public extension YFHistorySeries {
         }
 
         for (index, bar) in bars.enumerated() {
-            let timestampMicros = Int64((bar.date.timeIntervalSince1970 * 1_000_000).rounded())
-            if !seenTimestamps.insert(timestampMicros).inserted {
-                add(.duplicateTimestamp, .error, index: index, bar: bar, "Duplicate history timestamp")
+            if let timestampMicros = Int64(exactly: (bar.date.timeIntervalSince1970 * 1_000_000).rounded()) {
+                if !seenTimestamps.insert(timestampMicros).inserted {
+                    add(.duplicateTimestamp, .error, index: index, bar: bar, "Duplicate history timestamp")
+                }
+                if let previousDate, bar.date < previousDate {
+                    add(.nonMonotonicTimestamp, .error, index: index, bar: bar, "History timestamps are not monotonic")
+                }
+                previousDate = bar.date
+            } else {
+                // A non-finite or out-of-range timestamp cannot be placed
+                // reliably in a chronological series. Keep the existing
+                // timestamp error code rather than adding a public enum case.
+                add(.nonMonotonicTimestamp, .error, index: index, bar: bar, "History timestamp is outside the representable microsecond range")
             }
-            if let previousDate, bar.date < previousDate {
-                add(.nonMonotonicTimestamp, .error, index: index, bar: bar, "History timestamps are not monotonic")
-            }
-            previousDate = bar.date
 
             let namedPrices: [(String, Double?)] = [
                 ("open", bar.open),
