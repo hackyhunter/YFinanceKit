@@ -26,6 +26,11 @@ public enum YFinanceKitBuildInfo {
     public static let upstreamVersion = "1.7.0"
     public static let upstreamCommit = "3d9d2f0cacb662bff689874cd6113bae3a30a885"
     public static let upstreamDate = "2026-08-26"
+    /// Most recent upstream release inspected for targeted ports; not a blanket
+    /// compatibility claim. The original compatibility target remains above.
+    public static let reviewedUpstreamVersion = "1.9.0"
+    public static let reviewedUpstreamCommit = "76a51077463d0d493fd11c6dfb5790d26c01f5c3"
+    public static let reviewedUpstreamDate = "2026-12-17"
     public static let implementation = "Swift"
 }
 

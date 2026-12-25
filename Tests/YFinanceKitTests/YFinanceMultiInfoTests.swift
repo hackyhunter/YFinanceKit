@@ -81,7 +81,7 @@ final class YFinanceMultiInfoTests: XCTestCase {
             }
             switch url.lastPathComponent {
             case "AAPL":
-                return Self.response(url: url, body: #"{"quoteSummary":{"result":[{"calendarEvents":{"earnings":{"earningsDate":[{"raw":1793577600}]}}}],"error":null}}"#)
+                return Self.response(url: url, body: #"{"quoteSummary":{"result":[{"calendarEvents":{"earnings":{"earningsDate":[{"raw":1793577600}],"isEarningsDateEstimate":true}}}],"error":null}}"#)
             case "EMPTY":
                 return Self.response(url: url, body: #"{"quoteSummary":{"result":[{"calendarEvents":{}}],"error":null}}"#)
             default:
@@ -91,6 +91,7 @@ final class YFinanceMultiInfoTests: XCTestCase {
 
         let result = await tickers.calendarResult(maxConcurrentRequests: 1)
         XCTAssertNotNil(result.values["AAPL"]?["earnings"]?["earningsDate"])
+        XCTAssertEqual(result.values["AAPL"]?["earnings"]?["isEarningsDateEstimate"]?.boolValue, true)
         XCTAssertEqual(result.values["EMPTY"], .object([:]))
         XCTAssertEqual(result.failedSymbols, ["BAD"])
         XCTAssertEqual(result.succeededSymbols, ["AAPL", "EMPTY"])

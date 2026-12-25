@@ -8,10 +8,14 @@ YFinanceKit tracks two versions independently:
 
 - Swift package implementation: `0.2.0-dev.4`
 - upstream yfinance compatibility target: `1.7.0`
-- audited upstream commit: `3d9d2f0cacb662bff689874cd6113bae3a30a885`
-- audited upstream date: `2026-08-26`
+- compatibility baseline commit: `3d9d2f0cacb662bff689874cd6113bae3a30a885`
+- compatibility baseline date: `2026-08-26`
 
 These are exposed through `YFinanceKitBuildInfo` plus compatibility constants such as `__version__`.
+The latest targeted upstream review is **yfinance 1.9.0** at commit
+`76a51077463d0d493fd11c6dfb5790d26c01f5c3` (2026-12-17), exposed via the
+`reviewedUpstream*` constants. See [the parity decisions](UPSTREAM_BASELINE.md#december-2026-review-yfinance-190).
+This is a source audit and targeted port, not a verified blanket compatibility bump.
 
 The current `0.2.0-dev.4` snapshot has substantial new resilience/hardening work and should be locally built/tested before being treated as a stable release or used to advance an app pin.
 

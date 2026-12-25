@@ -2221,7 +2221,7 @@ public struct YFTicker: Sendable, CustomStringConvertible {
     private func scrapeEarningsDates(limit: Int, offset: Int) async throws -> YFJSONValue? {
         guard let encodedSymbol = symbol.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(
-                  string: "https://finance.yahoo.com/calendar/earnings?symbol=\(encodedSymbol)&offset=\(max(offset, 0))&size=\(Self.scrapeCalendarSize(limit: limit))"
+                  string: "https://finance.yahoo.com/calendar/earnings?symbol=\(encodedSymbol)&offset=\(max(offset, 0))&size=\(limit)"
               )
         else {
             return nil
@@ -2281,10 +2281,6 @@ public struct YFTicker: Sendable, CustomStringConvertible {
             return nil
         }
 
-        let safeOffset = max(offset, 0)
-        if safeOffset > 0 {
-            rows = Array(rows.dropFirst(min(safeOffset, rows.count)))
-        }
         if limit > 0, rows.count > limit {
             rows = Array(rows.prefix(limit))
         }
@@ -2308,16 +2304,6 @@ public struct YFTicker: Sendable, CustomStringConvertible {
                 ]),
             ]),
         ])
-    }
-
-    private static func scrapeCalendarSize(limit: Int) -> Int {
-        if limit <= 25 {
-            return 25
-        }
-        if limit <= 50 {
-            return 50
-        }
-        return 100
     }
 
     private static func firstHTMLTable(in html: String) -> String? {

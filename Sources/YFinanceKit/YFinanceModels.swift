@@ -900,6 +900,20 @@ public struct YFTradingPeriods: Decodable, Sendable {
     }
 }
 
+public struct YFCurrentTradingPeriod: Decodable, Sendable {
+    public let regular: YFTradingPeriod?
+
+    public init(from decoder: Decoder) throws {
+        guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
+            regular = nil
+            return
+        }
+        regular = try? container.decode(YFTradingPeriod.self, forKey: .regular)
+    }
+
+    private enum CodingKeys: String, CodingKey { case regular }
+}
+
 public struct YFHistoryMeta: Decodable, Sendable {
     public let currency: String?
     public let symbol: String?
@@ -917,6 +931,34 @@ public struct YFHistoryMeta: Decodable, Sendable {
     public let validRanges: [String]?
     public let lastTrade: YFHistoryLastTrade?
     public let tradingPeriods: YFTradingPeriods?
+    public let currentTradingPeriod: YFCurrentTradingPeriod?
+
+    init(
+        currency: String?, symbol: String?, exchangeName: String?, instrumentType: String?,
+        timezone: String?, exchangeTimezoneName: String?, regularMarketPrice: Double?,
+        chartPreviousClose: Double?, previousClose: Double?, gmtoffset: Int?,
+        dataGranularity: String?, priceHint: Int?, range: String?, validRanges: [String]?,
+        lastTrade: YFHistoryLastTrade?, tradingPeriods: YFTradingPeriods?,
+        currentTradingPeriod: YFCurrentTradingPeriod? = nil
+    ) {
+        self.currency = currency
+        self.symbol = symbol
+        self.exchangeName = exchangeName
+        self.instrumentType = instrumentType
+        self.timezone = timezone
+        self.exchangeTimezoneName = exchangeTimezoneName
+        self.regularMarketPrice = regularMarketPrice
+        self.chartPreviousClose = chartPreviousClose
+        self.previousClose = previousClose
+        self.gmtoffset = gmtoffset
+        self.dataGranularity = dataGranularity
+        self.priceHint = priceHint
+        self.range = range
+        self.validRanges = validRanges
+        self.lastTrade = lastTrade
+        self.tradingPeriods = tradingPeriods
+        self.currentTradingPeriod = currentTradingPeriod
+    }
 }
 
 public struct YFHistoryBar: Sendable {
