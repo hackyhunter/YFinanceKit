@@ -321,8 +321,8 @@ public actor YFinanceClient {
             host: .query2,
             path: "/v8/finance/chart/\(normalizedSymbol(symbol))",
             queryItems: [
-                URLQueryItem(name: "period1", value: String(Int(start.timeIntervalSince1970))),
-                URLQueryItem(name: "period2", value: String(Int(end.timeIntervalSince1970))),
+                URLQueryItem(name: "period1", value: String(try YFHistoryDateBoundary.requestEpoch(start))),
+                URLQueryItem(name: "period2", value: String(try YFHistoryDateBoundary.requestEpoch(end))),
                 URLQueryItem(name: "interval", value: requestInterval.rawValue),
                 URLQueryItem(name: "includePrePost", value: includePrePost ? "true" : "false"),
                 URLQueryItem(name: "events", value: events.map(\.rawValue).sorted().joined(separator: ",")),
@@ -673,8 +673,8 @@ public actor YFinanceClient {
             queryItems: [
                 URLQueryItem(name: "symbol", value: normalizedSymbol(symbol)),
                 URLQueryItem(name: "type", value: cleanedTypes.joined(separator: ",")),
-                URLQueryItem(name: "period1", value: String(Int(period1.timeIntervalSince1970))),
-                URLQueryItem(name: "period2", value: String(Int(period2.timeIntervalSince1970))),
+                URLQueryItem(name: "period1", value: String(try YFHistoryDateBoundary.requestEpoch(period1))),
+                URLQueryItem(name: "period2", value: String(try YFHistoryDateBoundary.requestEpoch(period2))),
             ],
             requiresCrumb: false
         )
@@ -1176,6 +1176,24 @@ public actor YFinanceClient {
 
         var meta = chart.meta
 
+        // Trading sessions are consumed by exchange-local calendars and
+        // resampling. Reject malformed provider epochs before that arithmetic.
+        var tradingPeriods = (meta.tradingPeriods?.regular ?? [])
+            + (meta.tradingPeriods?.pre ?? [])
+            + (meta.tradingPeriods?.post ?? [])
+        if let current = meta.currentTradingPeriod?.regular { tradingPeriods.append(current) }
+        for period in tradingPeriods {
+            if let start = period.start {
+                _ = try YFHistoryDateBoundary.providerDate(start, field: "trading-period start")
+            }
+            if let end = period.end {
+                _ = try YFHistoryDateBoundary.providerDate(end, field: "trading-period end")
+            }
+        }
+        if let timestamp = meta.lastTrade?.time {
+            _ = try YFHistoryDateBoundary.providerDate(timestamp, field: "last trade")
+        }
+
         let timestamps = chart.timestamp ?? []
         let quote = chart.indicators.quote.first
         let adjustedClose = chart.indicators.adjclose?.first?.adjclose
@@ -1188,7 +1206,7 @@ public actor YFinanceClient {
                 .flatMap { Int(exactly: $0.rounded(.towardZero)) }
             bars.append(
                 YFHistoryBar(
-                    date: Date(timeIntervalSince1970: TimeInterval(timestamp)),
+                    date: try YFHistoryDateBoundary.providerDate(timestamp, field: "chart"),
                     open: value(at: quote?.open, index: index),
                     high: value(at: quote?.high, index: index),
                     low: value(at: quote?.low, index: index),
@@ -1238,7 +1256,7 @@ public actor YFinanceClient {
             )
         }
 
-        var historyEvents = parseHistoryEvents(chart.events)
+        var historyEvents = try parseHistoryEvents(chart.events)
         let intervalIsIntraday = workingInterval.rawValue.hasSuffix("m") || workingInterval.rawValue.hasSuffix("h")
         if intervalIsIntraday, !bars.isEmpty, !historyEvents.isEmpty {
             let startDay = dayKey(for: bars.first!.date, calendar: exchangeCalendar)
@@ -2171,8 +2189,8 @@ public actor YFinanceClient {
             host: .query2,
             path: "/v8/finance/chart/\(cleanedSymbol)",
             queryItems: [
-                URLQueryItem(name: "period1", value: String(Int(start.timeIntervalSince1970))),
-                URLQueryItem(name: "period2", value: String(Int(end.timeIntervalSince1970))),
+                URLQueryItem(name: "period1", value: String(try YFHistoryDateBoundary.requestEpoch(start))),
+                URLQueryItem(name: "period2", value: String(try YFHistoryDateBoundary.requestEpoch(end))),
                 URLQueryItem(name: "interval", value: requestInterval.rawValue),
                 URLQueryItem(name: "includePrePost", value: includePrePost ? "true" : "false"),
                 URLQueryItem(name: "events", value: events.map(\.rawValue).sorted().joined(separator: ",")),
@@ -2820,7 +2838,7 @@ public actor YFinanceClient {
         return YFAggregatedBar(open: open, high: high, low: low, close: close, volume: volume)
     }
 
-    private func parseHistoryEvents(_ events: [String: [String: YFChartEventData]]?) -> [YFHistoryEvent] {
+    private func parseHistoryEvents(_ events: [String: [String: YFChartEventData]]?) throws -> [YFHistoryEvent] {
         guard let events else {
             return []
         }
@@ -2846,7 +2864,7 @@ public actor YFinanceClient {
                 guard let timestamp = event.date ?? fallbackTimestamp else {
                     continue
                 }
-                let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
+                let date = try YFHistoryDateBoundary.providerDate(timestamp, field: "corporate action")
 
                 let ratio: Double?
                 if kind == .split {

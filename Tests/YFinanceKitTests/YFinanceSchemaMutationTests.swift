@@ -65,6 +65,52 @@ final class YFinanceSchemaMutationTests: XCTestCase {
         }
     }
 
+    func testExtremeProviderTimestampsFailGracefullyBeforeCalendarArithmetic() async throws {
+        let quote = #"{"open":[199.0],"high":[202.0],"low":[198.0],"close":[201.0],"volume":[100]}"#
+        let ordinary = chartBody(timestampJSON: "[1786996800]", quoteJSON: quote)
+        let extremeChart = chartBody(timestampJSON: "[9223372036854775807]", quoteJSON: quote)
+        let extremeSession = ordinary.replacingOccurrences(
+            of: #""validRanges":"#, with: #""tradingPeriods":{"regular":[[{"start":9223372036854775807,"end":1}]]},"validRanges":"#
+        )
+        let extremeAction = ordinary.replacingOccurrences(
+            of: #""indicators":"#, with: #""events":{"dividends":{"9223372036854775807":{"amount":1,"date":9223372036854775807}}},"indicators":"#
+        )
+        for body in [extremeChart, extremeSession, extremeAction] {
+            let client = makeClient(chartBody: body)
+            do {
+                _ = try await client.history(
+                    symbol: "AAPL", range: .fiveDays, interval: .thirtyMinutes,
+                    includePrePost: true, repair: false
+                )
+                XCTFail("Expected structured timestamp error")
+            } catch let error as YFinanceError {
+                XCTAssertEqual(error.failureKind, .missingData)
+            } catch {
+                XCTFail("Unexpected timestamp error: \(error)")
+            }
+        }
+    }
+
+    func testExtremeRequestedDatesFailBeforeProviderRequest() async throws {
+        let client = makeClient(chartBody: nil)
+        let extreme = Date(timeIntervalSince1970: -1e20)
+        let end = Date(timeIntervalSince1970: 1_700_000_000)
+        do {
+            _ = try await client.history(symbol: "AAPL", start: extreme, end: end)
+            XCTFail("Expected invalid request")
+        } catch let error as YFinanceError {
+            XCTAssertEqual(error.failureKind, .invalidRequest)
+        }
+        let resilient = YFResilientClient(client: client)
+        do {
+            _ = try await resilient.history(symbol: "AAPL", start: extreme, end: end)
+            XCTFail("Expected invalid request before flight key construction")
+        } catch let error as YFinanceError {
+            XCTAssertEqual(error.failureKind, .invalidRequest)
+        }
+        XCTAssertEqual(try YFHistoryDateBoundary.requestEpoch(end), 1_700_000_000)
+    }
+
     func testChartOversizedVolumeBecomesMissingInsteadOfTrapping() async throws {
         let body = chartBody(
             timestampJSON: "[1786996800]",

@@ -721,10 +721,15 @@ public actor YFResilientClient {
         rounding: Bool = false,
         timeout: TimeInterval? = nil
     ) async throws -> YFHistorySeries {
+        _ = try YFHistoryDateBoundary.requestEpoch(start)
+        _ = try YFHistoryDateBoundary.requestEpoch(end)
+        guard start < end else {
+            throw YFinanceError.invalidRequest("start must be earlier than end")
+        }
         let symbol = Self.cleanSymbol(symbol)
         let key = Self.historyKey(
             symbol: symbol,
-            range: "\(Int(start.timeIntervalSince1970))-\(Int(end.timeIntervalSince1970))",
+            range: "\(start.timeIntervalSince1970)-\(end.timeIntervalSince1970)",
             interval: interval.rawValue,
             includePrePost: includePrePost,
             events: events,
