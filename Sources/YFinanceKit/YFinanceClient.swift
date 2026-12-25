@@ -1168,7 +1168,8 @@ public actor YFinanceClient {
         bars.reserveCapacity(timestamps.count)
 
         for (index, timestamp) in timestamps.enumerated() {
-            let volumeValue = value(at: quote?.volume, index: index).map { Int($0) }
+            let volumeValue = value(at: quote?.volume, index: index)
+                .flatMap { Int(exactly: $0.rounded(.towardZero)) }
             bars.append(
                 YFHistoryBar(
                     date: Date(timeIntervalSince1970: TimeInterval(timestamp)),
@@ -1490,6 +1491,7 @@ public actor YFinanceClient {
             var adjustedClose: Double?
             var volume: Int = 0
             var volumeSeen = false
+            var volumeOverflow = false
             var repaired = false
         }
 
@@ -1531,8 +1533,12 @@ public actor YFinanceClient {
                 if bar.adjustedClose != nil {
                     existing.adjustedClose = bar.adjustedClose
                 }
-                if let volume = bar.volume {
-                    existing.volume += volume
+                if let volume = bar.volume, !existing.volumeOverflow {
+                    let (sum, overflow) = existing.volume.addingReportingOverflow(volume)
+                    existing.volumeOverflow = overflow
+                    if !overflow {
+                        existing.volume = sum
+                    }
                     existing.volumeSeen = true
                 }
                 buckets[key] = existing
@@ -1566,7 +1572,7 @@ public actor YFinanceClient {
                     low: bucket.low,
                     close: bucket.close,
                     adjustedClose: bucket.adjustedClose,
-                    volume: bucket.volumeSeen ? bucket.volume : nil,
+                    volume: bucket.volumeSeen && !bucket.volumeOverflow ? bucket.volume : nil,
                     repaired: bucket.repaired
                 )
             }
@@ -1601,6 +1607,7 @@ public actor YFinanceClient {
             var adjustedClose: Double?
             var volume: Int = 0
             var volumeSeen = false
+            var volumeOverflow = false
             var repaired = false
         }
 
@@ -1632,8 +1639,12 @@ public actor YFinanceClient {
                 if bar.adjustedClose != nil {
                     existing.adjustedClose = bar.adjustedClose
                 }
-                if let volume = bar.volume {
-                    existing.volume += volume
+                if let volume = bar.volume, !existing.volumeOverflow {
+                    let (sum, overflow) = existing.volume.addingReportingOverflow(volume)
+                    existing.volumeOverflow = overflow
+                    if !overflow {
+                        existing.volume = sum
+                    }
                     existing.volumeSeen = true
                 }
                 buckets[key] = existing
@@ -1664,7 +1675,7 @@ public actor YFinanceClient {
                 low: bucket.low,
                 close: bucket.close,
                 adjustedClose: bucket.adjustedClose,
-                volume: bucket.volumeSeen ? bucket.volume : nil,
+                volume: bucket.volumeSeen && !bucket.volumeOverflow ? bucket.volume : nil,
                 repaired: bucket.repaired
             )
         }
@@ -2100,8 +2111,7 @@ public actor YFinanceClient {
     }
 
     private func mergeLiveBar(into base: YFHistoryBar, live: YFHistoryBar) -> YFHistoryBar {
-        let volumeSeen = (base.volume != nil) || (live.volume != nil)
-        let mergedVolume = (base.volume ?? 0) + (live.volume ?? 0)
+        let mergedVolume = Self.checkedVolumeSum([base.volume, live.volume].compactMap { $0 })
 
         let open = base.open ?? live.open
         var high = base.high
@@ -2122,7 +2132,7 @@ public actor YFinanceClient {
             low: low,
             close: close,
             adjustedClose: adjustedClose,
-            volume: volumeSeen ? mergedVolume : nil,
+            volume: mergedVolume,
             repaired: base.repaired || live.repaired
         )
     }
@@ -2408,7 +2418,7 @@ public actor YFinanceClient {
                 let volume: Int? = aggregate.volume.flatMap { value in
                     let scaled = Double(value) * volumeScale
                     guard scaled.isFinite, scaled >= 0 else { return value }
-                    return Int(scaled.rounded())
+                    return Int(exactly: scaled.rounded()) ?? value
                 }
                 return YFAggregatedBar(
                     open: aggregate.open.map { $0 * priceScale },
@@ -2766,6 +2776,17 @@ public actor YFinanceClient {
         let volume: Int?
     }
 
+    private static func checkedVolumeSum(_ volumes: [Int]) -> Int? {
+        guard !volumes.isEmpty else { return nil }
+        var total = 0
+        for volume in volumes {
+            let (sum, overflow) = total.addingReportingOverflow(volume)
+            guard !overflow else { return nil }
+            total = sum
+        }
+        return total
+    }
+
     private func aggregateBars(_ bars: [YFHistoryBar]) -> YFAggregatedBar {
         let sorted = bars.sorted { $0.date < $1.date }
 
@@ -2778,7 +2799,7 @@ public actor YFinanceClient {
         let low = lows.min()
 
         let volumes = sorted.compactMap { $0.volume }
-        let volume = volumes.isEmpty ? nil : volumes.reduce(0, +)
+        let volume = Self.checkedVolumeSum(volumes)
 
         return YFAggregatedBar(open: open, high: high, low: low, close: close, volume: volume)
     }
@@ -4700,7 +4721,8 @@ public actor YFinanceClient {
             return bar
         }
         let scaled = Double(volume) * factor
-        guard scaled.isFinite, scaled >= 0 else {
+        guard scaled.isFinite, scaled >= 0,
+              let scaledVolume = Int(exactly: scaled.rounded()) else {
             return bar
         }
         return YFHistoryBar(
@@ -4710,7 +4732,7 @@ public actor YFinanceClient {
             low: bar.low,
             close: bar.close,
             adjustedClose: bar.adjustedClose,
-            volume: Int(scaled.rounded()),
+            volume: scaledVolume,
             repaired: bar.repaired
         )
     }

@@ -2422,7 +2422,7 @@ public struct YFTicker: Sendable, CustomStringConvertible {
         return .string(value)
     }
 
-    private static func normalizedEarningsDatesTable(from rows: [[String: YFJSONValue]]) -> YFTable {
+    static func normalizedEarningsDatesTable(from rows: [[String: YFJSONValue]]) -> YFTable {
         let columns = ["Earnings Date", "EPS Estimate", "Reported EPS", "Surprise(%)", "Event Type"]
         var mappedRows: [[String: YFJSONValue]] = []
         mappedRows.reserveCapacity(rows.count)
@@ -2472,10 +2472,15 @@ public struct YFTicker: Sendable, CustomStringConvertible {
             }
         }
 
-        let lowercasedRow = Dictionary(uniqueKeysWithValues: row.map { ($0.key.lowercased(), $0.value) })
+        // Yahoo may supply headers differing only in case. Preserve exact
+        // alias preference above; choose a deterministic non-null fallback
+        // without Dictionary(uniqueKeysWithValues:) trapping on collisions.
+        let sortedKeys = row.keys.sorted()
         for key in keys {
-            if let value = lowercasedRow[key.lowercased()], !isNullLike(value) {
-                return value
+            for candidate in sortedKeys where candidate.lowercased() == key.lowercased() {
+                if let value = row[candidate], !isNullLike(value) {
+                    return value
+                }
             }
         }
         return nil

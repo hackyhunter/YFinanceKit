@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 public enum YFJSONValue: Sendable, Equatable {
     case null
@@ -12,11 +13,11 @@ public enum YFJSONValue: Sendable, Equatable {
         switch value {
         case is NSNull:
             self = .null
-        case let value as Bool:
-            self = .bool(value)
         case let value as NSNumber:
-            // NSNumber can represent booleans too, handle those first.
-            if String(cString: value.objCType) == "c" {
+            // NSNumber bridges some numeric values (notably 0 and 1) to
+            // Bool. Preserve JSON's number/boolean distinction by checking
+            // the actual Core Foundation type, not a Swift bridge cast.
+            if CFGetTypeID(value) == CFBooleanGetTypeID() {
                 self = .bool(value.boolValue)
             } else {
                 let number = value.doubleValue
@@ -67,12 +68,11 @@ public enum YFJSONValue: Sendable, Equatable {
     }
 
     public var intValue: Int? {
-        guard let value = doubleValue,
-              value >= Double(Int.min),
-              value <= Double(Int.max) else {
-            return nil
-        }
-        return Int(value)
+        guard let value = doubleValue else { return nil }
+        // Double(Int.max) rounds up to 2^63 on 64-bit platforms. A
+        // comparison against that rounded limit followed by Int(...) can trap.
+        // Preserve truncation toward zero without making a trapping conversion.
+        return Int(exactly: value.rounded(.towardZero))
     }
 
     public subscript(key: String) -> YFJSONValue? {

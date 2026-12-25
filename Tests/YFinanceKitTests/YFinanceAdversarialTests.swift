@@ -15,6 +15,45 @@ final class YFinanceAdversarialTests: XCTestCase {
         XCTAssertEqual(YFJSONValue.number(42).intValue, 42)
     }
 
+    func testIntegerAtDoubleRoundedUpperBoundaryDoesNotTrap() {
+        XCTAssertNil(YFJSONValue.number(Double(Int.max)).intValue)
+        XCTAssertEqual(YFJSONValue.number(Double(Int.min)).intValue, Int.min)
+        XCTAssertEqual(YFJSONValue.number(42.9).intValue, 42)
+        XCTAssertEqual(YFJSONValue.number(-42.9).intValue, -42)
+    }
+
+    func testJSONNumbersZeroAndOneRemainDistinctFromBooleans() throws {
+        let decoded = try YFJSONValue.decode(data: Data(#"[0,1,true,false]"#.utf8))
+        XCTAssertEqual(decoded, .array([.number(0), .number(1), .bool(true), .bool(false)]))
+        XCTAssertEqual(try YFJSONValue(any: NSNumber(value: Int8(1))), .number(1))
+    }
+
+    func testProtobufOversizedAndOverflowingLengthPrefixesThrow() {
+        let maximumUInt64 = Array(repeating: UInt8(0xFF), count: 9) + [0x01]
+        let maximumInt64 = Array(repeating: UInt8(0xFF), count: 8) + [0x7F]
+        let invalidVarint = Array(repeating: UInt8(0xFF), count: 9) + [0x02]
+
+        // 0x0A is the id string; 0x92 0x02 is unknown field 34, wire type 2.
+        let prefixes: [[UInt8]] = [[0x0A], [0x92, 0x02]]
+        for prefix in prefixes {
+            for length in [maximumUInt64, maximumInt64, invalidVarint] {
+                XCTAssertThrowsError(try YFProtobufDecoder.decodePricingData(Data(prefix + length)))
+            }
+        }
+        let decoded = try? YFProtobufDecoder.decodePricingData(Data([0x0A, 0x01, 0x41]))
+        XCTAssertEqual(decoded?.id, "A")
+    }
+
+    func testEarningsNormalizationHandlesCaseCollidingHeaderNames() {
+        let table = YFTicker.normalizedEarningsDatesTable(from: [
+            ["eps estimate": .null, "EPS ESTIMATE": .number(1.23)],
+            ["EPS Estimate": .number(2.34), "EPS ESTIMATE": .number(9.99)],
+        ])
+        XCTAssertEqual(table.rows.count, 2)
+        XCTAssertEqual(table.rows[0]["EPS Estimate"], .number(1.23))
+        XCTAssertEqual(table.rows[1]["EPS Estimate"], .number(2.34))
+    }
+
     func testMalformedJSONThrowsInsteadOfProducingPartialValue() {
         let malformed = Data(#"{"chart":{"result":[}"#.utf8)
         XCTAssertThrowsError(try YFJSONValue.decode(data: malformed))

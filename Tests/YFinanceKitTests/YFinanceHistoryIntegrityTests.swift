@@ -34,6 +34,27 @@ final class YFinanceHistoryIntegrityTests: XCTestCase {
         XCTAssertThrowsError(try series.validateIntegrity())
     }
 
+    func testOutOfRangeTimestampReturnsStructuralErrorInsteadOfTrapping() {
+        let typicalDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let series = makeSeries(bars: [
+            bar(date: typicalDate, close: 10),
+            bar(date: Date(timeIntervalSince1970: 10_000_000_000_000), close: 10),
+            bar(date: Date(timeIntervalSince1970: -10_000_000_000_000), close: 10),
+            bar(date: typicalDate.addingTimeInterval(86_400), close: 10),
+        ])
+
+        let report = series.integrityReport()
+        XCTAssertFalse(report.isValid)
+        XCTAssertEqual(report.errors.map(\.index), [1, 2])
+        XCTAssertTrue(report.errors.allSatisfy {
+            $0.code == .nonMonotonicTimestamp && $0.message.contains("representable microsecond range")
+        })
+        XCTAssertFalse(report.contains(.duplicateTimestamp))
+        XCTAssertThrowsError(try series.validateIntegrity()) { error in
+            XCTAssertEqual((error as? YFinanceError)?.failureKind, .missingData)
+        }
+    }
+
     func testFlagsClassicHundredXJumpAsWarning() throws {
         let base = Date(timeIntervalSince1970: 1_700_000_000)
         let series = makeSeries(bars: [

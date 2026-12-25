@@ -325,6 +325,11 @@ private struct DecoderState {
             let byte = data[offset]
             offset += 1
 
+            // The tenth varint byte may carry only bit 63. Reject an
+            // oversized payload instead of truncating it during the shift.
+            if index == 9 && byte > 1 {
+                throw YFProtobufDecodeError.malformedVarint
+            }
             result |= UInt64(byte & 0x7F) << shift
             if (byte & 0x80) == 0 {
                 return result
@@ -389,7 +394,7 @@ private struct DecoderState {
         case 1:
             try skipBytes(8)
         case 2:
-            let length = try Int(readVarint())
+            let length = try readCheckedLength()
             try skipBytes(length)
         case 5:
             try skipBytes(4)
@@ -398,11 +403,18 @@ private struct DecoderState {
         }
     }
 
-    private mutating func readLengthDelimited() throws -> Data {
-        let length = try Int(readVarint())
-        guard offset + length <= data.count else {
+    private mutating func readCheckedLength() throws -> Int {
+        let length = try readVarint()
+        // Check against remaining input before conversion or addition. A
+        // provider-controlled varint need not fit in Int.
+        guard length <= UInt64(data.count - offset) else {
             throw YFProtobufDecodeError.truncated
         }
+        return Int(length)
+    }
+
+    private mutating func readLengthDelimited() throws -> Data {
+        let length = try readCheckedLength()
         let subdata = data.subdata(in: offset ..< (offset + length))
         offset += length
         return subdata
@@ -433,7 +445,7 @@ private struct DecoderState {
     }
 
     private mutating func skipBytes(_ count: Int) throws {
-        guard count >= 0, offset + count <= data.count else {
+        guard count >= 0, count <= data.count - offset else {
             throw YFProtobufDecodeError.truncated
         }
         offset += count
