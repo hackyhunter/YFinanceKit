@@ -65,6 +65,34 @@ final class YFinanceSchemaMutationTests: XCTestCase {
         }
     }
 
+    func testChartOversizedVolumeBecomesMissingInsteadOfTrapping() async throws {
+        let body = chartBody(
+            timestampJSON: "[1786996800]",
+            quoteJSON: #"{"open":[199.0],"high":[202.0],"low":[198.0],"close":[201.0],"volume":[9223372036854775808]}"#
+        )
+        let client = makeClient(chartBody: body)
+        let series = try await client.history(
+            symbol: "AAPL", range: .fiveDays, interval: .oneDay,
+            includePrePost: true, keepNa: true
+        )
+        XCTAssertEqual(series.bars.count, 1)
+        XCTAssertNil(series.bars.first?.volume)
+    }
+
+    func testResampledVolumeOverflowBecomesMissingInsteadOfTrapping() async throws {
+        let body = chartBody(
+            timestampJSON: "[1786996800,1786997700]",
+            quoteJSON: #"{"open":[199.0,201.0],"high":[202.0,203.0],"low":[198.0,200.0],"close":[201.0,202.0],"volume":[4611686018427387904,4611686018427387904]}"#
+        )
+        let client = makeClient(chartBody: body)
+        let series = try await client.history(
+            symbol: "AAPL", range: .fiveDays, interval: .thirtyMinutes,
+            includePrePost: true, keepNa: true
+        )
+        XCTAssertEqual(series.bars.count, 1)
+        XCTAssertNil(series.bars.first?.volume)
+    }
+
     func testChartNullQuoteArraysDoNotCrash() async throws {
         let body = chartBody(
             timestampJSON: "[1786996800]",
