@@ -169,6 +169,89 @@ final class YFinanceFinancialsTests: XCTestCase {
         XCTAssertEqual(count.snapshot(), 2, "No extra round trips for modern keys")
     }
 
+    func testFundamentalsEnvelopeRejectsNullAndMalformedResult() throws {
+        let validEmpty: YFJSONValue = .object(["timeseries": .object([
+            "result": .array([]), "error": .null
+        ])])
+        XCTAssertEqual(try YFinanceClient.fundamentalsResult(from: validEmpty), [])
+        let invalidPayloads: [YFJSONValue] = [
+            .null,
+            .object([:]),
+            .object(["timeseries": .object(["result": .null])]),
+            .object(["timeseries": .object(["result": .object([:])])]),
+            .object(["timeseries": .object(["result": .array([.null])])])
+        ]
+        for invalid in invalidPayloads {
+            XCTAssertThrowsError(try YFinanceClient.fundamentalsResult(from: invalid))
+        }
+        let failure: YFJSONValue = .object(["timeseries": .object([
+            "result": .array([.object([:])]),
+            "error": .object(["code": .string("Unavailable"), "description": .string("Unavailable")])
+        ])])
+        XCTAssertThrowsError(try YFinanceClient.fundamentalsResult(from: failure))
+    }
+
+    func testChunkFailureCannotReturnPreviousChunkAsCompleteStatement() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FinancialsURLProtocol.self]
+        let client = YFinanceClient(session: URLSession(configuration: configuration))
+        let count = TestURLProtocolCounterState()
+
+        FinancialsURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            if url.host == "fc.yahoo.com" {
+                return Self.response(url: url, body: "ok", contentType: "text/plain")
+            }
+            if url.path == "/v1/test/getcrumb" {
+                return Self.response(url: url, body: "fundamentals-crumb", contentType: "text/plain")
+            }
+            guard url.path.contains("/ws/fundamentals-timeseries/") else {
+                throw FinancialsTestError.unexpectedURL(url.absoluteString)
+            }
+            count.increment()
+            switch count.snapshot() {
+            case 1:
+                return Self.response(url: url, body: #"{"timeseries":{"result":null,"error":null}}"#)
+            case 2:
+                return Self.response(url: url, body: #"{"timeseries":{"result":[{"annualNetIncome":[{"asOfDate":"2025-09-30","reportedValue":{"raw":125.0}}]}],"error":null}}"#)
+            default:
+                return Self.response(url: url, body: #"{"timeseries":{"result":null,"error":null}}"#)
+            }
+        }
+
+        do {
+            _ = try await client.financialStatement(symbol: "PARTIAL", kind: .income)
+            XCTFail("A failed chunk cannot produce a successful partial statement")
+        } catch YFinanceError.missingData(_) {
+            XCTAssertEqual(count.snapshot(), 3)
+        }
+    }
+
+    func testMetadataOnlyStatementIsNotSuccessful() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FinancialsURLProtocol.self]
+        let client = YFinanceClient(session: URLSession(configuration: configuration))
+        FinancialsURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            if url.host == "fc.yahoo.com" {
+                return Self.response(url: url, body: "ok", contentType: "text/plain")
+            }
+            if url.path == "/v1/test/getcrumb" {
+                return Self.response(url: url, body: "fundamentals-crumb", contentType: "text/plain")
+            }
+            guard url.path.contains("/ws/fundamentals-timeseries/") else {
+                throw FinancialsTestError.unexpectedURL(url.absoluteString)
+            }
+            return Self.response(url: url, body: #"{"timeseries":{"result":[{"meta":{"type":["annualTotalRevenue"]}}],"error":null}}"#)
+        }
+        do {
+            _ = try await client.financialStatement(symbol: "EMPTY", kind: .income)
+            XCTFail("Metadata-only response must not be accepted as a verified statement")
+        } catch YFinanceError.missingData(_) {
+            // Valid envelope, but no usable statement data.
+        }
+    }
+
     func testTrailingBalanceSheetIsRejected() async throws {
         let client = YFinanceClient()
         do {

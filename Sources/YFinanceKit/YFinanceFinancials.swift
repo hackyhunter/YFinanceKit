@@ -252,6 +252,8 @@ public extension YFinanceClient {
     /// The fast path sends one request. If Yahoo returns an empty payload (or the
     /// request fails), the call falls back to 60-metric chunks, matching upstream
     /// yfinance 1.5.1+ behavior for restrictive proxies/NATs that drop long URLs.
+    /// All chunks must return valid envelopes; a valid empty chunk is allowed
+    /// because individual financial metrics can be absent for a given security.
     func financialStatement(
         symbol: String,
         kind: YFFinancialStatementKind,
@@ -293,7 +295,7 @@ public extension YFinanceClient {
                 types: types,
                 timeout: timeout
             )
-            if Self.fundamentalsResult(from: single).isEmpty {
+            if try Self.fundamentalsResult(from: single).isEmpty {
                 throw YFinanceError.missingData("Empty fundamentals-timeseries result")
             }
             raw = single
@@ -311,7 +313,7 @@ public extension YFinanceClient {
             mode = .chunkedFallback
         }
 
-        let result = Self.fundamentalsResult(from: raw)
+        let result = try Self.fundamentalsResult(from: raw)
         guard !result.isEmpty else {
             throw YFinanceError.missingData("Empty fundamentals-timeseries result for \(cleanedSymbol)")
         }
@@ -358,6 +360,12 @@ public extension YFinanceClient {
                 deduped[point.asOfDate] = point
             }
             values[metric] = deduped.values.sorted { $0.asOfDate > $1.asOfDate }
+        }
+
+        // A metadata-only or otherwise unusable response is not a successful
+        // statement. Do not cache or display it as a verified empty result.
+        guard !values.isEmpty else {
+            throw YFinanceError.missingData("No usable financial statement values for \(cleanedSymbol)")
         }
 
         return YFFinancialStatementSeries(
@@ -422,26 +430,21 @@ public extension YFinanceClient {
     ) async throws -> YFJSONValue {
         let safeChunkSize = max(1, chunkSize)
         var merged: [YFJSONValue] = []
-        var lastError: Error?
 
         var startIndex = 0
         while startIndex < types.count {
             let endIndex = min(startIndex + safeChunkSize, types.count)
             let chunk = Array(types[startIndex..<endIndex])
-            do {
-                let payload = try await fundamentalsPayload(symbol: symbol, types: chunk, timeout: timeout)
-                merged.append(contentsOf: Self.fundamentalsResult(from: payload))
-            } catch {
-                guard Self.shouldFallbackToChunkedFundamentals(after: error) else {
-                    throw error
-                }
-                lastError = error
-            }
+            // If any chunk fails, returning the remaining data would falsely
+            // report a complete statement. Let the caller choose its fallback.
+            try Task.checkCancellation()
+            let payload = try await fundamentalsPayload(symbol: symbol, types: chunk, timeout: timeout)
+            try Task.checkCancellation()
+            merged.append(contentsOf: try Self.fundamentalsResult(from: payload))
             startIndex = endIndex
         }
 
         if merged.isEmpty {
-            if let lastError { throw lastError }
             throw YFinanceError.missingData("All fundamentals-timeseries chunks were empty for \(symbol)")
         }
 
@@ -454,6 +457,8 @@ public extension YFinanceClient {
     }
 
     private static func shouldFallbackToChunkedFundamentals(after error: Error) -> Bool {
+        if error is CancellationError || Task.isCancelled { return false }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return false }
         switch YFinanceErrorClassifier.kind(of: error) {
         case .transport, .serverUnavailable, .missingData, .decoding, .unknown:
             return true
@@ -462,8 +467,23 @@ public extension YFinanceClient {
         }
     }
 
-    private static func fundamentalsResult(from payload: YFJSONValue) -> [YFJSONValue] {
-        payload["timeseries"]?["result"]?.arrayValue ?? []
+    static func fundamentalsResult(from payload: YFJSONValue) throws -> [YFJSONValue] {
+        guard let series = payload["timeseries"]?.objectValue else {
+            throw YFinanceError.missingData("Missing fundamentals-timeseries envelope")
+        }
+        if let failure = series["error"], failure != .null, failure != .object([:]) {
+            throw YFinanceError.serverError(
+                code: failure["code"]?.stringValue ?? "fundamentals_error",
+                description: failure["description"]?.stringValue ?? "Yahoo fundamentals request failed"
+            )
+        }
+        // [] is valid sparse data. A missing, null, wrong-type, or non-object
+        // result cannot be distinguished from a failed provider response.
+        guard let result = series["result"]?.arrayValue,
+              result.allSatisfy({ $0.objectValue != nil }) else {
+            throw YFinanceError.missingData("Missing or malformed fundamentals-timeseries result")
+        }
+        return result
     }
 }
 
