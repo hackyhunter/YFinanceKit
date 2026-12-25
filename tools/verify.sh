@@ -15,6 +15,9 @@ python3 -m py_compile \
   tools/prepare-hardening-candidate.py \
   tools/verify-hardening-source-state.py
 
+echo "== Offline parity harness tests =="
+python3 -B -m unittest discover -s tools -p test_parity_harness.py
+
 echo "== Static hardening source state =="
 python3 tools/verify-hardening-source-state.py
 
