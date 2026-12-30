@@ -932,6 +932,7 @@ public struct YFHistoryMeta: Decodable, Sendable {
     public let lastTrade: YFHistoryLastTrade?
     public let tradingPeriods: YFTradingPeriods?
     public let currentTradingPeriod: YFCurrentTradingPeriod?
+    public let hasPrePostMarketData: Bool?
 
     init(
         currency: String?, symbol: String?, exchangeName: String?, instrumentType: String?,
@@ -939,7 +940,7 @@ public struct YFHistoryMeta: Decodable, Sendable {
         chartPreviousClose: Double?, previousClose: Double?, gmtoffset: Int?,
         dataGranularity: String?, priceHint: Int?, range: String?, validRanges: [String]?,
         lastTrade: YFHistoryLastTrade?, tradingPeriods: YFTradingPeriods?,
-        currentTradingPeriod: YFCurrentTradingPeriod? = nil
+        currentTradingPeriod: YFCurrentTradingPeriod? = nil, hasPrePostMarketData: Bool? = nil
     ) {
         self.currency = currency
         self.symbol = symbol
@@ -958,6 +959,7 @@ public struct YFHistoryMeta: Decodable, Sendable {
         self.lastTrade = lastTrade
         self.tradingPeriods = tradingPeriods
         self.currentTradingPeriod = currentTradingPeriod
+        self.hasPrePostMarketData = hasPrePostMarketData
     }
 }
 

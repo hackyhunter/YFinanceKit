@@ -1303,6 +1303,11 @@ public actor YFinanceClient {
                 timeout: timeout
             )
 
+            if workingInterval == .oneDay, adjustedClose != nil {
+                bars = YFPriceRepairPort.fillMissingAdjustedClose(bars: bars, events: historyEvents,
+                    currency: meta.currency, calendar: exchangeCalendar)
+            }
+
             let repaired = repairCorporateActionAdjustments(
                 bars: bars,
                 events: historyEvents,
@@ -1327,7 +1332,8 @@ public actor YFinanceClient {
                     includePrePost: includePrePost,
                     meta: meta,
                     timeout: timeout,
-                    reconstructionDepth: reconstructionDepth
+                    reconstructionDepth: reconstructionDepth,
+                    adjCloseExpected: adjustedClose != nil
                 )
 
                 if repairedTail.count == tail.count {
@@ -1368,7 +1374,8 @@ public actor YFinanceClient {
                     includePrePost: includePrePost,
                     meta: meta,
                     timeout: timeout,
-                    reconstructionDepth: reconstructionDepth
+                    reconstructionDepth: reconstructionDepth,
+                    adjCloseExpected: adjustedClose != nil
                 )
             }
 
@@ -2026,6 +2033,9 @@ public actor YFinanceClient {
 
         if interval == .oneDay {
             if isSameExchangeDay(prev.date, last.date, calendar: calendar) {
+                if YFPriceRepairPort.isBlank(last), !YFPriceRepairPort.isBlank(prev) {
+                    return (Array(sortedBars.dropLast()), nil)
+                }
                 var output = sortedBars
                 output.remove(at: output.count - 2)
                 return (output, prev)
@@ -2224,7 +2234,8 @@ public actor YFinanceClient {
         includePrePost: Bool,
         meta: YFHistoryMeta,
         timeout: TimeInterval?,
-        reconstructionDepth: Int
+        reconstructionDepth: Int,
+        adjCloseExpected: Bool
     ) async -> [YFHistoryBar] {
         guard let subInterval = reconstructionSubInterval(for: interval) else {
             return bars
@@ -2321,7 +2332,9 @@ public actor YFinanceClient {
                     continue
                 }
             }
-            guard barNeedsReconstruction(
+            let missingAdjustedClose = interval == .oneDay && adjCloseExpected
+                && sanitizePrice(sortedBars[index].close) != nil && sanitizePrice(sortedBars[index].adjustedClose) == nil
+            guard missingAdjustedClose || barNeedsReconstruction(
                 sortedBars[index],
                 previous: previous,
                 interval: interval,
@@ -2352,7 +2365,11 @@ public actor YFinanceClient {
         }
 
         if badBarCount >= sortedBars.count {
-            return sortedBars
+            // The all-empty guard remains in place for price/volume corruption.
+            // Adj Close alone can be missing on every otherwise valid daily row.
+            let adjustedCloseOnly = interval == .oneDay && adjCloseExpected
+                && sortedBars.allSatisfy { isGoodCalibrationBar($0) && sanitizePrice($0.adjustedClose) == nil }
+            guard adjustedCloseOnly else { return sortedBars }
         }
 
         if badKeys.count > 250 {
@@ -2365,6 +2382,14 @@ public actor YFinanceClient {
         )
 
         let ratios = adjustedCloseRatios(for: sortedBars)
+        let splitEvents = events.filter { $0.kind == .split }
+        // A later split may affect intraday and coarse series differently. Do not
+        // calibrate a pre-split bucket from post-split observations.
+        func splitRegime(_ key: Int) -> Int {
+            guard interval == .oneDay else { return 0 }
+            let day = dayKey(for: Date(timeIntervalSince1970: Double(key)), calendar: exchangeCalendar)
+            return splitEvents.filter { dayKey(for: $0.date, calendar: exchangeCalendar) <= day }.count
+        }
         var repaired = sortedBars
 
         for group in groups {
@@ -2379,7 +2404,8 @@ public actor YFinanceClient {
 
             let finePrePost = reconstructionIncludePrePost(
                 targetInterval: interval,
-                includePrePost: includePrePost
+                includePrePost: includePrePost,
+                hasPrePostMarketData: meta.hasPrePostMarketData
             )
 
             let fineSeries: YFHistorySeries
@@ -2405,14 +2431,11 @@ public actor YFinanceClient {
                 weekStartWeekday: weekStartWeekday
             )
 
-            var priceScale: Double = 1
-            var volumeScale: Double = 1
+            var ratioSamplesByRegime: [Int: [Double]] = [:]
             do {
-                var ratioSamples: [Double] = []
-                ratioSamples.reserveCapacity(min(64, fineBuckets.count))
 
-                for (key, fineBars) in fineBuckets {
-                    guard let coarse = coarseBarByKey[key],
+                for key in fineBuckets.keys.sorted() {
+                    guard let fineBars = fineBuckets[key], let coarse = coarseBarByKey[key],
                           isGoodCalibrationBar(coarse) else {
                         continue
                     }
@@ -2424,12 +2447,24 @@ public actor YFinanceClient {
                     }
                     let ratio = coarseClose / fineClose
                     guard ratio.isFinite, ratio > 0 else { continue }
-                    ratioSamples.append(ratio)
-                    if ratioSamples.count >= 80 {
-                        break
+                    let regime = splitRegime(key)
+                    if ratioSamplesByRegime[regime, default: []].count < 80 {
+                        ratioSamplesByRegime[regime, default: []].append(ratio)
                     }
                 }
 
+            }
+
+            func scaleForBucket(_ key: Int) -> Double? {
+                let ratioSamples = ratioSamplesByRegime[splitRegime(key)] ?? []
+                if interval == .oneDay {
+                    let day = dayKey(for: Date(timeIntervalSince1970: Double(key)), calendar: exchangeCalendar)
+                    let future = splitEvents.filter { dayKey(for: $0.date, calendar: exchangeCalendar) > day }
+                    if !future.isEmpty {
+                        // Missing or contradictory support must not turn into an approximate split.
+                        return YFPriceRepairPort.confirmedSplitScale(samples: ratioSamples, splits: future.map(\.ratio))
+                    }
+                }
                 if ratioSamples.count >= 2,
                    let ratio = median(ratioSamples),
                    ratio.isFinite,
@@ -2438,17 +2473,17 @@ public actor YFinanceClient {
                     let ratioRcpRounded = ((1 / ratio) * 10).rounded() / 10
                     if !(ratioRounded == 1 && ratioRcpRounded == 1) {
                         if ratioRounded > 1 {
-                            priceScale = ratioRounded
-                            volumeScale = 1 / ratioRounded
+                            return ratioRounded
                         } else if ratioRcpRounded > 1 {
-                            priceScale = 1 / ratioRcpRounded
-                            volumeScale = ratioRcpRounded
+                            return 1 / ratioRcpRounded
                         }
                     }
                 }
+                return 1
             }
 
-            func scaledAggregate(_ aggregate: YFAggregatedBar) -> YFAggregatedBar {
+            func scaledAggregate(_ aggregate: YFAggregatedBar, priceScale: Double) -> YFAggregatedBar {
+                let volumeScale = 1 / priceScale
                 let volume: Int? = aggregate.volume.flatMap { value in
                     let scaled = Double(value) * volumeScale
                     guard scaled.isFinite, scaled >= 0 else { return value }
@@ -2471,7 +2506,8 @@ public actor YFinanceClient {
                     continue
                 }
 
-                let aggregate = scaledAggregate(aggregateBars(fineBars))
+                guard let priceScale = scaleForBucket(key) else { continue }
+                let aggregate = scaledAggregate(aggregateBars(fineBars), priceScale: priceScale)
 
                 for index in indices {
                     let original = repaired[index]
@@ -2510,9 +2546,16 @@ public actor YFinanceClient {
                         open = close
                     }
 
-                    if adjustedClose == nil, let close,
-                       let ratio = nearestAdjustedCloseRatio(in: ratios, around: index) {
-                        adjustedClose = close * ratio
+                    if adjustedClose == nil, let close {
+                        if interval == .oneDay {
+                            // Preserve the original coarse Close; take only the fine-bar adjustment.
+                            if let ratio = YFPriceRepairPort.lastAdjustmentRatio(fineBars) {
+                                let value = close * ratio
+                                if value.isFinite, value > 0 { adjustedClose = value }
+                            }
+                        } else if let ratio = nearestAdjustedCloseRatio(in: ratios, around: index) {
+                            adjustedClose = close * ratio
+                        }
                     }
 
                     let didRepair = (open != originalOpen)
@@ -2540,6 +2583,10 @@ public actor YFinanceClient {
             }
         }
 
+        if interval == .oneDay, adjCloseExpected {
+            return YFPriceRepairPort.fillMissingAdjustedClose(bars: repaired, events: events,
+                currency: meta.currency, calendar: exchangeCalendar)
+        }
         return repaired
     }
 
@@ -2621,7 +2668,8 @@ public actor YFinanceClient {
         }
     }
 
-    private func reconstructionIncludePrePost(targetInterval: Interval, includePrePost: Bool) -> Bool {
+    private func reconstructionIncludePrePost(targetInterval: Interval, includePrePost: Bool, hasPrePostMarketData: Bool?) -> Bool {
+        if targetInterval == .oneDay, hasPrePostMarketData == true { return false }
         switch targetInterval {
         case .oneWeek, .oneDay, .fiveDays, .oneMonth, .threeMonths:
             return true
@@ -3041,10 +3089,17 @@ public actor YFinanceClient {
             return events
         }
 
-        func latestFXClose(_ symbol: String) async throws -> Double? {
+        var dividendCalendar = Calendar(identifier: .gregorian)
+        dividendCalendar.timeZone = resolveExchangeTimeZone(from: meta)
+
+        func historicalFXCloses(_ symbol: String, dates: [Date]) async throws -> [Int: Double] {
+            guard let first = dates.min(), let last = dates.max(),
+                  let start = dividendCalendar.date(byAdding: .day, value: -7, to: dividendCalendar.startOfDay(for: first)),
+                  let end = dividendCalendar.date(byAdding: .day, value: 2, to: dividendCalendar.startOfDay(for: last)) else { return [:] }
             let series = try await history(
                 symbol: symbol,
-                range: .oneMonth,
+                start: start,
+                end: end,
                 interval: .oneDay,
                 includePrePost: false,
                 events: [],
@@ -3055,7 +3110,10 @@ public actor YFinanceClient {
                 rounding: false,
                 timeout: timeout
             )
-            return series.bars.reversed().compactMap { sanitizePrice($0.close) }.first
+            var rateCalendar = Calendar(identifier: .gregorian)
+            rateCalendar.timeZone = resolveExchangeTimeZone(from: series.meta)
+            return YFPriceRepairPort.fxRates(for: dates, dividendCalendar: dividendCalendar,
+                                          rates: series.bars, rateCalendar: rateCalendar)
         }
 
         let majorCurrencies: Set<String> = ["USD", "JPY", "EUR", "CNY", "GBP", "CAD"]
@@ -3081,37 +3139,29 @@ public actor YFinanceClient {
                 fx2Ticker = "\(priceCurrency)=X"
             }
 
-            let fxClose: Double?
+            let dates = eventIndices.map { repaired[$0].date }
+            let fxRates: [Int: Double]
+            let fx2Rates: [Int: Double]?
             do {
-                fxClose = try await latestFXClose(fxTicker)
+                fxRates = try await historicalFXCloses(fxTicker, dates: dates)
+                if let fx2Ticker {
+                    fx2Rates = try await historicalFXCloses(fx2Ticker, dates: dates)
+                } else { fx2Rates = nil }
             } catch {
                 continue
             }
-            guard var fxRate = fxClose, fxRate.isFinite, fxRate > 0 else {
-                continue
-            }
-            if reverse {
-                fxRate = 1 / fxRate
-            }
-
-            if let fx2Ticker {
-                let fx2Close: Double?
-                do {
-                    fx2Close = try await latestFXClose(fx2Ticker)
-                } catch {
-                    continue
-                }
-                if let fx2Rate = fx2Close, fx2Rate.isFinite, fx2Rate > 0 {
-                    fxRate *= fx2Rate
-                }
-            }
 
             for eventIndex in eventIndices {
-                guard repaired.indices.contains(eventIndex),
-                      let amount = sanitizePrice(repaired[eventIndex].value) else {
-                    continue
+                let day = dayKey(for: repaired[eventIndex].date, calendar: dividendCalendar)
+                guard let amount = sanitizePrice(repaired[eventIndex].value),
+                      let rate = fxRates[day] else { continue }
+                var fxRate = reverse ? 1 / rate : rate
+                if let fx2Rates {
+                    guard let second = fx2Rates[day] else { continue }
+                    fxRate *= second
                 }
                 let convertedAmount = amount * fxRate
+                guard convertedAmount.isFinite, convertedAmount > 0 else { continue }
 
                 var updated = replacingAmount(in: repaired[eventIndex], value: convertedAmount)
                 var rawObject = updated.raw.objectValue ?? [:]
@@ -4044,7 +4094,8 @@ public actor YFinanceClient {
             validRanges: meta.validRanges,
             lastTrade: meta.lastTrade,
             tradingPeriods: meta.tradingPeriods,
-            currentTradingPeriod: meta.currentTradingPeriod
+            currentTradingPeriod: meta.currentTradingPeriod,
+            hasPrePostMarketData: meta.hasPrePostMarketData
         )
     }
 
@@ -4066,7 +4117,8 @@ public actor YFinanceClient {
             validRanges: meta.validRanges,
             lastTrade: lastTrade,
             tradingPeriods: meta.tradingPeriods,
-            currentTradingPeriod: meta.currentTradingPeriod
+            currentTradingPeriod: meta.currentTradingPeriod,
+            hasPrePostMarketData: meta.hasPrePostMarketData
         )
     }
 
@@ -4375,6 +4427,14 @@ public actor YFinanceClient {
         var dividendEventIndicesByDay: [Int: [Int]] = [:]
 
         for (index, event) in repairedEvents.enumerated() {
+            if event.kind == .dividend,
+               let eventCurrency = event.raw.objectValue?["currency"]?.stringValue,
+               let currency, eventCurrency != currency,
+               !((eventCurrency == "GBp" && currency == "GBP") || (eventCurrency == "ZAc" && currency == "ZAR") || (eventCurrency == "ILA" && currency == "ILS")) {
+                // A missing FX rate leaves the event in its source currency;
+                // never infer a price adjustment using that foreign amount.
+                continue
+            }
             guard let amount = sanitizePrice(event.value) else {
                 if event.kind == .split,
                    let ratio = sanitizePrice(event.ratio) {
