@@ -191,6 +191,98 @@ final class YFinanceNewsTests: XCTestCase {
         XCTAssertEqual(NewsURLProtocol.requestCount, 1)
     }
 
+    func testOverlappingNewsPagesFillRequestedUniqueCountInOrder() async throws {
+        let client = YFinanceClient(session: makeSession())
+        NewsURLProtocol.handler = { request in
+            guard let url = request.url,
+                  let body = try Self.requestBody(request),
+                  let json = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let variables = json["variables"] as? [String: Any]
+            else { throw NewsTestError.invalidBody }
+            NewsURLProtocol.incrementRequestCount()
+            switch NewsURLProtocol.requestCount {
+            case 1:
+                XCTAssertEqual((variables["mlRecsFirst"] as? NSNumber)?.intValue, 4)
+                return try Self.newsPage(url, ids: ["a", "b"], cursor: "c1", hasNext: true)
+            case 2:
+                XCTAssertEqual(variables["after"] as? String, "c1")
+                XCTAssertEqual((variables["mlRecsFirst"] as? NSNumber)?.intValue, 2)
+                return try Self.newsPage(url, ids: ["b", "c"], cursor: "c2", hasNext: true)
+            case 3:
+                XCTAssertEqual(variables["after"] as? String, "c2")
+                XCTAssertEqual((variables["mlRecsFirst"] as? NSNumber)?.intValue, 1)
+                return try Self.newsPage(url, ids: ["d"], cursor: nil, hasNext: false)
+            default:
+                throw NewsTestError.tooManyRequests
+            }
+        }
+        let items = try await client.ticker("MSFT").getNews(count: 4).arrayValue ?? []
+        XCTAssertEqual(items.compactMap { $0["id"]?.stringValue }, ["a", "b", "c", "d"])
+        XCTAssertEqual(items[1]["content"]?["title"]?.stringValue, "Story 1")
+        XCTAssertEqual(NewsURLProtocol.requestCount, 3)
+    }
+
+    func testNewsCursorCycleStopsWithoutCachingIncompleteResult() async throws {
+        let client = YFinanceClient(session: makeSession())
+        NewsURLProtocol.handler = { request in
+            guard let url = request.url else { throw NewsTestError.missingURL }
+            NewsURLProtocol.incrementRequestCount()
+            switch NewsURLProtocol.requestCount {
+            case 1:
+                return try Self.newsPage(url, ids: ["a"], cursor: "c1", hasNext: true)
+            case 2:
+                return try Self.newsPage(url, ids: ["b"], cursor: "c2", hasNext: true)
+            case 3:
+                return try Self.newsPage(url, ids: ["a"], cursor: "c1", hasNext: true)
+            case 4:
+                return try Self.newsPage(url, ids: ["a", "b", "c"], cursor: nil, hasNext: false)
+            default:
+                throw NewsTestError.tooManyRequests
+            }
+        }
+        let ticker = client.ticker("MSFT")
+        let partial = try await ticker.getNews(count: 3).arrayValue ?? []
+        XCTAssertEqual(partial.compactMap { $0["id"]?.stringValue }, ["a", "b"])
+        XCTAssertEqual(NewsURLProtocol.requestCount, 3)
+        let refreshed = try await ticker.getNews(count: 3).arrayValue ?? []
+        XCTAssertEqual(refreshed.compactMap { $0["id"]?.stringValue }, ["a", "b", "c"])
+        XCTAssertEqual(NewsURLProtocol.requestCount, 4)
+    }
+
+    func testNewsKeepsMissingIDsAndStopsOnRepeatedPage() async throws {
+        let client = YFinanceClient(session: makeSession())
+        NewsURLProtocol.handler = { request in
+            guard let url = request.url else { throw NewsTestError.missingURL }
+            NewsURLProtocol.incrementRequestCount()
+            switch NewsURLProtocol.requestCount {
+            case 1:
+                return try Self.newsPage(url, ids: ["a", nil, nil], cursor: "c1", hasNext: true)
+            case 2:
+                return try Self.newsPage(url, ids: ["a"], cursor: "c1", hasNext: true)
+            default:
+                throw NewsTestError.tooManyRequests
+            }
+        }
+        let items = try await client.ticker("MSFT").getNews(count: 5).arrayValue ?? []
+        XCTAssertEqual(items.map { $0["id"] ?? .null }, [.string("a"), .null, .null])
+        XCTAssertEqual(NewsURLProtocol.requestCount, 2)
+    }
+
+    private static func newsPage(
+        _ url: URL, ids: [String?], cursor: String?, hasNext: Bool
+    ) throws -> (HTTPURLResponse, Data) {
+        let edges: [[String: Any]] = ids.enumerated().map { index, id in
+            var asset: [String: Any] = ["__typename": "Story", "title": "Story \(index)"]
+            if let id { asset["id"] = id }
+            return ["node": ["asset": asset]]
+        }
+        var pageInfo: [String: Any] = ["hasNextPage": hasNext]
+        pageInfo["endCursor"] = cursor.map { $0 as Any } ?? NSNull()
+        let fixture = ["data": ["lightyearList": ["main": ["edges": edges, "pageInfo": pageInfo]]]]
+        let body = try JSONSerialization.data(withJSONObject: fixture)
+        return response(url: url, body: String(decoding: body, as: UTF8.self))
+    }
+
     // URLSession may deliver a POST body to URLProtocol as a stream on macOS.
     // Read the actual transmitted bytes in either representation so the
     // fixtures still assert the GraphQL operation, variables, and cursor.

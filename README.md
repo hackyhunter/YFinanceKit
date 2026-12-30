@@ -47,6 +47,7 @@ The current `0.2.0-dev.4` snapshot includes the December 2026 library-wide harde
   - Python financial aliases (`quarterly_*`, `ttm_*`, `incomestmt`/`balancesheet`/`cashflow`, plus `get_*` variants)
 - `Tickers` / `YFTickers`
   - multi-symbol `quote`, `history`, `download`, `news`
+  - opt-in `quotes()` / `getQuotes()` / `get_quotes()` for fresh, raw bulk quote rows (up to 500 symbols and a bounded query size per request); preserves input order and includes omitted symbols as nil quotes. Provider failures throw rather than appear as missing tickers. This is not full `info()`; resolve ISINs separately.
   - Python-like defaults for `Tickers.history`/`download`
   - `tickers` map (`[String: YFTicker]`)
   - bounded threaded parallel fetch (four concurrent symbols by default, one with `threads: false`)
