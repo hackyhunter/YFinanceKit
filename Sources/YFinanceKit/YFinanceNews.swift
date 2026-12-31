@@ -110,8 +110,11 @@ extension YFinanceClient {
         ]
 
         var news: [YFJSONValue] = []
+        var seenIDs: Set<String> = []
+        var seenCursors: Set<String> = []
         var after: String?
-        let maxPages = max(5, ((requestedCount + 9) / 10) * 2)
+        let batches = requestedCount / 10 + (requestedCount % 10 == 0 ? 0 : 1)
+        let maxPages = max(5, batches * 2)
         var pagesFetched = 0
 
         while news.count < requestedCount, pagesFetched < maxPages {
@@ -138,6 +141,12 @@ extension YFinanceClient {
 
             for edge in edges {
                 if let article = Self.normalizedNewsAsset(edge["node"]?["asset"]) {
+                    // Preserve missing/malformed IDs rather than conflating unrelated
+                    // articles. Keep the first occurrence of a real Yahoo UUID.
+                    if let id = article["id"]?.stringValue, !id.isEmpty,
+                       !seenIDs.insert(id).inserted {
+                        continue
+                    }
                     news.append(article)
                     if news.count >= requestedCount {
                         break
@@ -146,18 +155,22 @@ extension YFinanceClient {
             }
 
             let pageInfo = stream?["pageInfo"]
-            let previousAfter = after
-            after = pageInfo?["endCursor"]?.stringValue
+            let nextCursor = pageInfo?["endCursor"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
             let hasNextPage = pageInfo?["hasNextPage"]?.boolValue ?? false
+            let stalled = nextCursor.map { seenCursors.contains($0) } ?? true
 
             // Preserve the existing partial-result behavior, but do not retain
             // a failed or stalled pagination result as a successful cache hit.
             if hasNextPage, news.count < requestedCount,
-               edges.isEmpty || after == nil || after == previousAfter || pagesFetched >= maxPages {
+               edges.isEmpty || stalled || pagesFetched >= maxPages {
                 cacheable = false
             }
-            if edges.isEmpty || !hasNextPage || after == nil || after == previousAfter {
+            if edges.isEmpty || !hasNextPage || stalled {
                 break
+            }
+            if let nextCursor {
+                seenCursors.insert(nextCursor)
+                after = nextCursor
             }
         }
 

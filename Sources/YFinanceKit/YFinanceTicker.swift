@@ -851,12 +851,26 @@ public struct YFTicker: Sendable, CustomStringConvertible {
         start: Date = Date().addingTimeInterval(-548 * 24 * 60 * 60),
         end: Date = Date()
     ) async throws -> YFJSONValue {
-        try await client.fundamentalsTimeSeries(
+        let raw = try await client.fundamentalsTimeSeries(
             symbol: symbol,
             types: ["shares_out"],
             period1: start,
             period2: end
         )
+        // Unlike the generic raw fundamentals API, sharesFull is a specific
+        // endpoint accessor. Never return a provider error envelope as data.
+        for section in ["finance", "timeseries"] {
+            if let code = raw[section]?["error"]?["code"], code != .null {
+                throw YFinanceError.serverError(
+                    code: code.stringValue ?? code.intValue.map { String($0) } ?? "unknown",
+                    description: "Yahoo web request for share count failed"
+                )
+            }
+        }
+        guard raw["timeseries"]?["result"]?.arrayValue != nil else {
+            throw YFinanceError.missingData("Yahoo share count timeseries result")
+        }
+        return raw
     }
 
     public func dividends(period: YFinanceClient.Range = .max) async throws -> YFJSONValue {

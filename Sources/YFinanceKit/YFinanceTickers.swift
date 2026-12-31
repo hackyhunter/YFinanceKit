@@ -72,6 +72,21 @@ public struct YFTickers: Sendable, CustomStringConvertible {
         return map
     }
 
+    /// Opt-in raw bulk quote rows for parity with upstream Tickers.quotes.
+    /// Use Yahoo symbols (resolve ISINs explicitly first). Missing symbols have
+    /// nil quotes, and requests are not cached.
+    public func quotes() async throws -> [YFBatchedQuoteRow] {
+        try await client.quoteRows(symbols: symbols)
+    }
+
+    public func getQuotes() async throws -> [YFBatchedQuoteRow] {
+        try await quotes()
+    }
+
+    public func get_quotes() async throws -> [YFBatchedQuoteRow] {
+        try await getQuotes()
+    }
+
     public func history(
         period: YFinanceClient.Range = .oneMonth,
         interval: YFinanceClient.Interval = .oneDay,
