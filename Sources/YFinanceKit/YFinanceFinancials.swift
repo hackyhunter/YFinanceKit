@@ -119,6 +119,14 @@ private enum YFFundamentalKeys {
         "DividendPerShare": "EQNN0",
     ]
 
+    static func v2Keys(for kind: YFFinancialStatementKind) -> [String: String] {
+        switch kind {
+        case .income: return incomeV2
+        case .balanceSheet: return ["TotalAssets": "EQYZU"]
+        case .cashFlow: return ["OperatingCashFlow": "EQ7Q1"]
+        }
+    }
+
     static let income: [String] = [
         "TaxEffectOfUnusualItems", "TaxRateForCalcs", "NormalizedEBITDA", "NormalizedDilutedEPS",
         "NormalizedBasicEPS", "TotalUnusualItems", "TotalUnusualItemsExcludingGoodwill",
@@ -283,7 +291,7 @@ public extension YFinanceClient {
         case .quarterly: suffix = "3M"
         case .trailing: suffix = "TTM"
         }
-        let v2Names = kind == .income ? YFFundamentalKeys.incomeV2 : [:]
+        let v2Names = YFFundamentalKeys.v2Keys(for: kind)
         let fallbackCodes = v2Names.mapValues { "\($0)_\(suffix)" }
         let types = keys.map { prefix + $0 } + keys.compactMap { fallbackCodes[$0] }
 
@@ -319,6 +327,7 @@ public extension YFinanceClient {
         }
 
         var values: [String: [YFFinancialPoint]] = [:]
+        var legacyDates = Set<String>()
         for item in result {
             guard let object = item.objectValue else { continue }
             for (typeName, encodedPoints) in object {
@@ -327,8 +336,10 @@ public extension YFinanceClient {
                 guard keys.contains(metric) else { continue }
 
                 for point in points {
-                    guard let date = point["asOfDate"]?.stringValue,
-                          let value = point["reportedValue"]?["raw"]?.doubleValue,
+                    guard let date = point["asOfDate"]?.stringValue else { continue }
+                    // A null value still identifies a column that Yahoo reported.
+                    legacyDates.insert(date)
+                    guard let value = point["reportedValue"]?["raw"]?.doubleValue,
                           value.isFinite else {
                         continue
                     }
@@ -343,15 +354,33 @@ public extension YFinanceClient {
             }
         }
 
-        // Yahoo now returns empty legacy EPS/revenue/share rows for some securities.
-        // Fall back to modern identifiers only for wholly missing legacy metrics.
-        // Never mix dataIdV2 dates into an existing metric's reported history.
-        for metric in keys where values[metric]?.isEmpty != false {
-            guard let code = fallbackCodes[metric] else { continue }
-            let fallback = Self.dataIdV2Points(in: result, code: code)
-            if !fallback.isEmpty {
-                values[metric] = fallback
+        // Yahoo can leave an entire legacy row empty or stop updating its periods.
+        // Preserve all reported legacy values (including zero); modern identifiers
+        // fill missing rows, existing statement columns and newly reported periods.
+        // An existing row must not grow older columns based only on its v2 history.
+        let latestLegacyDate = legacyDates.max()
+        let legacyMetrics = Set(values.keys)
+        let fallbackPoints = fallbackCodes.mapValues { Self.dataIdV2Points(in: result, code: $0) }
+
+        // Missing rows may introduce dates, just as the upstream missing-row
+        // fallback did before filling gaps in existing rows. Resolve them first
+        // so eligibility does not depend on dictionary/metric iteration order.
+        var statementDates = legacyDates
+        for metric in keys where !legacyMetrics.contains(metric) {
+            guard let points = fallbackPoints[metric], !points.isEmpty else { continue }
+            values[metric] = points
+            statementDates.formUnion(points.map(\.asOfDate))
+        }
+
+        for metric in keys where legacyMetrics.contains(metric) {
+            guard let points = fallbackPoints[metric], let legacy = values[metric] else { continue }
+            let reportedDates = Set(legacy.map(\.asOfDate))
+            let missing = points.filter { point in
+                !reportedDates.contains(point.asOfDate) &&
+                    (statementDates.contains(point.asOfDate) ||
+                     (latestLegacyDate.map { point.asOfDate > $0 } ?? true))
             }
+            values[metric, default: []].append(contentsOf: missing)
         }
 
         for metric in values.keys {
