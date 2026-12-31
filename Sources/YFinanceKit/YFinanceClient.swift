@@ -3089,8 +3089,11 @@ public actor YFinanceClient {
             return events
         }
 
-        var dividendCalendar = Calendar(identifier: .gregorian)
-        dividendCalendar.timeZone = resolveExchangeTimeZone(from: meta)
+        let dividendCalendar: Calendar = {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = resolveExchangeTimeZone(from: meta)
+            return calendar
+        }()
 
         func historicalFXCloses(_ symbol: String, dates: [Date]) async throws -> [Int: Double] {
             guard let first = dates.min(), let last = dates.max(),
